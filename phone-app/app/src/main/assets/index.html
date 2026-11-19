@@ -2000,6 +2000,8 @@
     let pendingWhen = null;    // {kind, partial} while asking "when?"
     let pendingConfirm = null; // callback while waiting for a spoken "yes"
     let lastHa = null;         // {domain, target, at} of the last successful ha command, for follow-ups
+    let lastUtterance = '';    // this turn's raw user text, for failure-retry re-send
+    let haRetried = false;     // at most one Hermes retry per utterance
     let resumeMediaAfterSpeech = false; // TTS takes audio focus and pauses the player
     let turnActive = false;
     let wakeFired = false;
@@ -2067,6 +2069,8 @@
     function handleUtterance(text) {
       text = String(text || '').trim();
       if (!text) return;
+      lastUtterance = text;
+      haRetried = false;
       showTranscript(text);
       noteActivity();
 
@@ -2274,11 +2278,30 @@
         }
         if (silent) { console.log('[Action] ' + action.type + ' → ' + line); endTurn(); }
         else speakLine(line);
-      }).catch(err => {
+      }).catch(async err => {
         console.warn('[Action] failed:', action.type, err);
         const full = tr('Δεν τα κατάφερα', "I couldn't do that") +
           (err && err.error ? ' — ' + err.error : '.');
         showCard(action.type, full, 'err');
+        // One-shot failure feedback: retry through Hermes with the known
+        // entity list instead of a dead-end error.
+        const noMatch = err && /^no \w+ matched/i.test(err.error || '');
+        if (action.type === 'ha' && noMatch && !haRetried) {
+          haRetried = true;
+          try {
+            const entities = await haContextEntities();
+            const names = (entities || []).filter(e => e.domain === (action.domain || 'light'))
+              .map(e => e.name).slice(0, 12);
+            if (names.length) {
+              await askHermes(lastUtterance, {
+                note: 'Your last @@ACTION failed: "' + err.error + '". The person\'s words are unchanged. ' +
+                      'Known ' + (action.domain || 'light') + ' entities: ' + names.join(', ') + '. ' +
+                      'Reply with one short spoken sentence asking which one they meant (or pick the obvious one) and include a corrected @@ACTION with an exact target.'
+              });
+              return;
+            }
+          } catch (e) { /* fall through to plain error */ }
+        }
         const spoken = PALBrain.spokenError(err && err.error, voiceLang());
         speakLine(spoken || full);
       });
@@ -2316,7 +2339,11 @@
         console.log('[Lat] wake→transcript ' + Math.round(turnStartAt - wakeFiredAt) + 'ms');
         wakeFiredAt = 0;
       }
-      hermesHistory.push({ role: 'user', text: text });
+      // Avoid pushing the same user text twice when Task 6 re-sends the
+      // utterance for a failure retry.
+      if (hermesHistory[hermesHistory.length - 1]?.text !== text) {
+        hermesHistory.push({ role: 'user', text: text });
+      }
       if (hermesHistory.length > 24) hermesHistory = hermesHistory.slice(-24);
 
       const cfg = hermesCfg();
