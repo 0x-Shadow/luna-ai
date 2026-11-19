@@ -2282,7 +2282,22 @@
       try { streamSink(ev); } catch (e) { /* ignore */ }
     });
 
-    async function askHermes(text) {
+    // HA entity snapshot for the LLM's eyes. 60 s JS cache mirrors the
+    // native cache; any failure just means "no context this turn".
+    let haEntityCache = { at: 0, entities: null };
+    async function haContextEntities() {
+      if (haEntityCache.entities && Date.now() - haEntityCache.at < 60000) return haEntityCache.entities;
+      try {
+        const r = await Bridge.call('ha', { action: 'states' }, 6000);
+        haEntityCache = { at: Date.now(), entities: (r && r.entities) || [] };
+      } catch (e) {
+        if (!haEntityCache.entities) haEntityCache = { at: Date.now() - 30000, entities: null };
+        console.warn('[HA] entity context unavailable:', e && e.error);
+      }
+      return haEntityCache.entities;
+    }
+
+    async function askHermes(text, opts) {
       setState('thinking');
       const turnStartAt = performance.now();
       if (wakeFiredAt) {
@@ -2293,7 +2308,11 @@
       if (hermesHistory.length > 24) hermesHistory = hermesHistory.slice(-24);
 
       const cfg = hermesCfg();
-      const req = PALBrain.buildRequest(cfg, hermesHistory, { stream: true });
+      const entities = await haContextEntities();
+      const haContext = PALBrain.haPrompt(entities);
+      const reqOpts = { stream: true, haContext: haContext || undefined,
+                        note: (opts && opts.note) || undefined };
+      const req = PALBrain.buildRequest(cfg, hermesHistory, reqOpts);
       console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
       const t0 = performance.now();
@@ -2357,7 +2376,7 @@
         const useFast = attempt === 0 && cfg.pathPrefix;
         const attemptCfg = useFast ? cfg : Object.assign({}, cfg, { pathPrefix: '', keyFast: undefined });
         activeHermesProfile = useFast ? 'fast' : 'root';
-        const r = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: true });
+        const r = PALBrain.buildRequest(attemptCfg, hermesHistory, Object.assign({}, reqOpts, { stream: true }));
         console.log('[Hermes] → ' + r.url + (r.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
         // 1. Try streaming.
@@ -2373,7 +2392,7 @@
         // Stream may resolve with status 0 on connection error → try http.
         if (!s || s.status === 0) {
           try {
-            const plain = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: false });
+            const plain = PALBrain.buildRequest(attemptCfg, hermesHistory, Object.assign({}, reqOpts, { stream: false }));
             const raw = await Bridge.call('http', { url: plain.url, method: 'POST', headers: plain.headers, body: plain.body }, 45000);
             s = { status: raw.status, text: '', body: raw.body, reasoning: '' };
           } catch (e2) {
