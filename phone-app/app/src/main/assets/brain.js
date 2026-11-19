@@ -640,6 +640,7 @@
       case 'turn_on':    return 'Turning on the ' + d.en + where + '.';
       case 'turn_off':   return 'Turning off the ' + d.en + where + '.';
       case 'set_temperature': return 'Temperature set to ' + a.value + ' degrees.';
+      case 'state':    return 'Checking the ' + d.en + where + '.';
       case 'toggle':     return 'Toggling the ' + d.en + where + '.';
       default:           return 'Okay.';
     }
@@ -652,6 +653,7 @@
       case 'turn_on':    return a.domain === 'light' ? 'Άνοιξα τα φώτα' + where + '.' : 'Ενεργοποίησα τον ' + d.gr + where + '.';
       case 'turn_off':   return a.domain === 'light' ? 'Έκλεισα τα φώτα' + where + '.' : 'Απενεργοποίησα τον ' + d.gr + where + '.';
       case 'set_temperature': return 'Η θερμοκρασία στους ' + a.value + ' βαθμούς.';
+      case 'state':    return 'Ελέγχω τα ' + (a.domain === 'light' ? 'φώτα' : d.gr) + where + '.';
       default:           return 'Εντάξει.';
     }
   }
@@ -797,7 +799,8 @@
     '  reminder|alarm: {title, when}   when = "in 10 minutes", "at 7:30 pm", "tomorrow at 9"',
     '  timer: {minutes|seconds}',
     '  torch: {on:true|false}',
-    '  ha: {domain:"light"|"climate"|"switch", service:"turn_on"|"turn_off"|"set_temperature", target:"room or device name"|null, value:degrees}',
+    '  ha: {domain:"light"|"climate"|"switch"|"cover", service:"turn_on"|"turn_off"|"set_temperature", target:"room or device name"|null, value:degrees}',
+    '  ha state: {action:"state", target:"room or device name"|null}   (read-only: asks the current state)',
     '  volume: {level:0-100} or {op:"up"|"down"|"mute"}',
     '  brightness: {level:0-100} or {op:"up"|"down"}',
     '  openApp: {query}      search: {query}      youtube: {query}',
@@ -824,6 +827,17 @@
             ACTION_DOC
   };
 
+  // Native /api/states rows → prompt lines the model can copy as "target".
+  // Keep the domains a person actually commands; cap so the prompt stays sane.
+  function haPrompt(entities) {
+    const KEEP = { light: 1, switch: 1, climate: 1, cover: 1, fan: 1,
+                   media_player: 1, lock: 1, sensor: 1, binary_sensor: 1 };
+    return (entities || []).filter(e => e && KEEP[e.domain])
+      .slice(0, 100)
+      .map(e => e.name + ' (' + e.domain + ') = ' + e.state)
+      .join('\n');
+  }
+
   function buildRequest(cfg, history, opts) {
     const c = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     const o = opts || {};
@@ -831,7 +845,10 @@
     const prefix = (c.pathPrefix || '').replace(/\/+$/, '');
     const key = (prefix && c.keyFast) ? c.keyFast : c.key;
     const model = (prefix && c.modelFast) ? c.modelFast : c.model;
-    const messages = [{ role: 'system', content: c.system }].concat(
+    let sys = c.system;
+    if (o.haContext) sys += '\n\nLive Home Assistant entities — use these exact names as "target":\n' + o.haContext;
+    if (o.note) sys += '\n\n' + o.note;
+    const messages = [{ role: 'system', content: sys }].concat(
       (history || []).slice(-12).map(h => ({ role: h.role, content: h.text }))
     );
     return {
@@ -891,6 +908,10 @@
       }
       case 'torch': return { type: 'torch', on: a.on !== false };
       case 'ha': {
+        if (String(a.action || a.service || '').toLowerCase() === 'state') {
+          return { type: 'ha', domain: String(a.domain || 'light'), service: 'state',
+                   target: a.target ? String(a.target) : null };
+        }
         const svc = String(a.service || (a.on === false ? 'turn_off' : 'turn_on'));
         const out = { type: 'ha', domain: String(a.domain || 'light'), service: svc,
                       target: a.target ? String(a.target) : null };
@@ -944,9 +965,49 @@
     }
   }
 
+  // Bridge errors are written for logs; TTS needs one short spoken line.
+  // Returns null when nothing matches so the caller can fall back.
+  function spokenError(errMsg, lang) {
+    const e = String(errMsg || '');
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    if (!e) return null;
+    if (/banned/i.test(e)) return el
+      ? 'Το Home Assistant με έκλεισε για λίγο — ξεμπλόκαρέ το.'
+      : 'Home Assistant blocked this phone for a while.';
+    if (/no \w+ matched/i.test(e)) return el ? 'Δεν βρήκα αυτή τη συσκευα.' : "I couldn't find that device.";
+    if (/not signed in/i.test(e)) return el ? 'Χρειάζεται σύνδεση στο Home Assistant.' : 'Home Assistant sign-in needed.';
+    if (/not configured/i.test(e)) return el ? 'Δεν έχω ρυθμιστεί στο Home Assistant.' : "Home Assistant isn't set up yet.";
+    if (/token rejected/i.test(e)) return el ? 'Το token δεν αποδέχεται — βάλε καινούργιο.' : 'The HA token was rejected — create a new one.';
+    if (/cannot find|unreachable|UnknownHost/i.test(e)) return el ? 'Δεν βρίσκω το Home Assistant.' : "I can't reach Home Assistant.";
+    if (/answered 40[13]/.test(e)) return el ? 'Το Home Assistant με απορρίπτει.' : 'Home Assistant rejected the request.';
+    if (/answered 5\d\d/.test(e)) return el ? 'Το Home Assistant έχει πρόβλημα.' : 'Home Assistant has a server problem.';
+    if (/answered \d+/.test(e)) return el ? 'Το Home Assistant απάντησε λάθος.' : 'Home Assistant answered with an error.';
+    return null;
+  }
+
+  // {entities:[{name,domain,state,unit}]} → one spoken sentence.
+  function haStateText(res, lang) {
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    const list = ((res && res.entities) || []).slice(0, 3);
+    if (!list.length) return el ? 'Δεν βρήκα αυτό που έψαχνας.' : "I couldn't find that.";
+    const label = (e) => {
+      if (e.state === 'on') return el ? ' είναι ανοιχτό.' : ' is on.';
+      if (e.state === 'off') return el ? ' είναι κλειστό.' : ' is off.';
+      if (e.state === 'unavailable' || e.state === 'unknown') return el ? ' δεν απαντά.' : ' is unavailable.';
+      const n = parseFloat(e.state);
+      if (!isNaN(n) && (e.domain === 'climate' || (e.unit && /°/.test(e.unit)))) {
+        return el ? ' είναι στους ' + n + ' βαθμούς.' : ' is at ' + n + ' degrees.';
+      }
+      if (!isNaN(n) && e.unit) return el ? ': ' + n + ' ' + e.unit + '.' : ': ' + n + ' ' + e.unit + '.';
+      return (el ? ' είναι ' : ' is ') + e.state + '.';
+    };
+    if (list.length === 1) return list[0].name + label(list[0]);
+    return list.map(e => e.name + ': ' + e.state).join('; ') + '.';
+  }
+
   return {
     WAKE_RE, isWakeToken, deaccent, splitWake, parseRelative, parseRelativeGr, parseClock, parseWhen, parseWhenGr, parseGreek,
     parseIntent, confirmText, friendlyDuration, friendlyWhen,
-    DEFAULT_CONFIG, buildRequest, parseReply, splitAction, normalizeAction, askWhenText
+    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError, haStateText
   };
 }));

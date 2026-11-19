@@ -1999,6 +1999,9 @@
     // ── turn controller ──
     let pendingWhen = null;    // {kind, partial} while asking "when?"
     let pendingConfirm = null; // callback while waiting for a spoken "yes"
+    let lastHa = null;         // {domain, target, at} of the last successful ha command, for follow-ups
+    let lastUtterance = '';    // this turn's raw user text, for failure-retry re-send
+    let haRetried = false;     // at most one Hermes retry per utterance
     let resumeMediaAfterSpeech = false; // TTS takes audio focus and pauses the player
     let turnActive = false;
     let wakeFired = false;
@@ -2066,6 +2069,8 @@
     function handleUtterance(text) {
       text = String(text || '').trim();
       if (!text) return;
+      lastUtterance = text;
+      haRetried = false;
       showTranscript(text);
       noteActivity();
 
@@ -2149,14 +2154,17 @@
         case 'cancel':     call = Bridge.call('cancel', { kind: action.all ? 'all' : action.kind }, 10000); break;
         case 'torch':      call = Bridge.call('torch', { on: action.on }); break;
         case 'ha': {
-          // Home Assistant: resolve config native-side, run the service call.
-          call = Bridge.call('ha', {
-            action: 'call',
-            domain: action.domain || 'light',
-            service: action.service || 'turn_on',
-            target: action.target || '',
-            value: action.value
-          }, 15000);
+          // Home Assistant: state queries are read-only; everything else is a service call.
+          call = action.service === 'state'
+            ? Bridge.call('ha', { action: 'state', domain: action.domain || 'light',
+                                  target: action.target || '' }, 15000)
+            : Bridge.call('ha', {
+              action: 'call',
+              domain: action.domain || 'light',
+              service: action.service || 'turn_on',
+              target: action.target || '',
+              value: action.value
+            }, 15000);
           break;
         }
         case 'brightness': call = Bridge.call('brightness', { value: action.value, op: action.op }); break;
@@ -2253,6 +2261,8 @@
           line = res.cancelled
             ? PALBrain.confirmText(action, Date.now(), voiceLang())
             : tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
+        } else if (action.type === 'ha' && action.service === 'state') {
+          line = PALBrain.haStateText(res, voiceLang());
         } else {
           line = PALBrain.confirmText(action, Date.now(), voiceLang());
         }
@@ -2263,14 +2273,37 @@
           }
         }
         showCard(action.type, line, 'ok');
+        if (action.type === 'ha' && action.service !== 'state') {
+          lastHa = { domain: action.domain || 'light', target: action.target || null, at: Date.now() };
+        }
         if (silent) { console.log('[Action] ' + action.type + ' → ' + line); endTurn(); }
         else speakLine(line);
-      }).catch(err => {
+      }).catch(async err => {
         console.warn('[Action] failed:', action.type, err);
-        const msg = tr('Δεν τα κατάφερα', "I couldn't do that") +
+        const full = tr('Δεν τα κατάφερα', "I couldn't do that") +
           (err && err.error ? ' — ' + err.error : '.');
-        showCard(action.type, msg, 'err');
-        speakLine(msg);
+        showCard(action.type, full, 'err');
+        // One-shot failure feedback: retry through Hermes with the known
+        // entity list instead of a dead-end error.
+        const noMatch = err && /^no \w+ matched/i.test(err.error || '');
+        if (action.type === 'ha' && noMatch && !haRetried) {
+          haRetried = true;
+          try {
+            const entities = await haContextEntities();
+            const names = (entities || []).filter(e => e.domain === (action.domain || 'light'))
+              .map(e => e.name).slice(0, 12);
+            if (names.length) {
+              await askHermes(lastUtterance, {
+                note: 'Your last @@ACTION failed: "' + err.error + '". The person\'s words are unchanged. ' +
+                      'Known ' + (action.domain || 'light') + ' entities: ' + names.join(', ') + '. ' +
+                      'Reply with one short spoken sentence asking which one they meant (or pick the obvious one) and include a corrected @@ACTION with an exact target.'
+              });
+              return;
+            }
+          } catch (e) { /* fall through to plain error */ }
+        }
+        const spoken = PALBrain.spokenError(err && err.error, voiceLang());
+        speakLine(spoken || full);
       });
     }
 
@@ -2281,19 +2314,39 @@
       try { streamSink(ev); } catch (e) { /* ignore */ }
     });
 
-    async function askHermes(text) {
+    // HA entity snapshot for the LLM's eyes. 60 s JS cache mirrors the
+    // native cache; a failed fetch backs off 30 s and just means "no context".
+    let haEntityCache = { at: 0, entities: null };
+    async function haContextEntities() {
+      if (haEntityCache.entities && Date.now() - haEntityCache.at < 60000) return haEntityCache.entities;
+      if (!haEntityCache.entities && Date.now() - haEntityCache.at < 30000) return null;
+      try {
+        const r = await Bridge.call('ha', { action: 'states' }, 6000);
+        haEntityCache = { at: Date.now(), entities: (r && r.entities) || [] };
+      } catch (e) {
+        // Fresh `at` arms the gates above: no snapshot → 30 s retry backoff;
+        // a stale snapshot is served for a full 60 s instead of refetched every turn.
+        haEntityCache = { at: Date.now(), entities: haEntityCache.entities || null };
+        console.warn('[HA] entity context unavailable:', e && e.error);
+      }
+      return haEntityCache.entities;
+    }
+
+    async function askHermes(text, opts) {
       setState('thinking');
       const turnStartAt = performance.now();
       if (wakeFiredAt) {
         console.log('[Lat] wake→transcript ' + Math.round(turnStartAt - wakeFiredAt) + 'ms');
         wakeFiredAt = 0;
       }
-      hermesHistory.push({ role: 'user', text: text });
+      // Avoid pushing the same user text twice when Task 6 re-sends the
+      // utterance for a failure retry.
+      if (hermesHistory[hermesHistory.length - 1]?.text !== text) {
+        hermesHistory.push({ role: 'user', text: text });
+      }
       if (hermesHistory.length > 24) hermesHistory = hermesHistory.slice(-24);
 
       const cfg = hermesCfg();
-      const req = PALBrain.buildRequest(cfg, hermesHistory, { stream: true });
-      console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
       const t0 = performance.now();
       let firstTokenAt = 0, firstSpeechAt = 0;
@@ -2352,11 +2405,28 @@
         return;
       }
 
+      // HA entity context for the request — after the unconfigured check so a
+      // missing Hermes URL never waits on the bridge.
+      const entities = await haContextEntities();
+      const haContext = PALBrain.haPrompt(entities);
+      // Follow-up note from the last HA command, so "and in the bedroom"
+      // applies to the previous target. A caller-supplied note (retry) wins.
+      let note = (opts && opts.note) || '';
+      if (!note && lastHa && Date.now() - lastHa.at < 10 * 60000) {
+        note = 'Previous command: ' + lastHa.domain +
+               (lastHa.target ? ' for "' + lastHa.target + '"' : ' (all)') +
+               '. If this is a short follow-up like "and in the bedroom", apply it to that previous command.';
+      }
+      const reqOpts = { stream: true, haContext: haContext || undefined,
+                        note: note || undefined };
+      const req = PALBrain.buildRequest(cfg, hermesHistory, reqOpts);
+      console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
+
       for (let attempt = 0; attempt < 2 && !res; attempt++) {
         const useFast = attempt === 0 && cfg.pathPrefix;
         const attemptCfg = useFast ? cfg : Object.assign({}, cfg, { pathPrefix: '', keyFast: undefined });
         activeHermesProfile = useFast ? 'fast' : 'root';
-        const r = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: true });
+        const r = PALBrain.buildRequest(attemptCfg, hermesHistory, Object.assign({}, reqOpts, { stream: true }));
         console.log('[Hermes] → ' + r.url + (r.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
         // 1. Try streaming.
@@ -2372,7 +2442,7 @@
         // Stream may resolve with status 0 on connection error → try http.
         if (!s || s.status === 0) {
           try {
-            const plain = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: false });
+            const plain = PALBrain.buildRequest(attemptCfg, hermesHistory, Object.assign({}, reqOpts, { stream: false }));
             const raw = await Bridge.call('http', { url: plain.url, method: 'POST', headers: plain.headers, body: plain.body }, 45000);
             s = { status: raw.status, text: '', body: raw.body, reasoning: '' };
           } catch (e2) {

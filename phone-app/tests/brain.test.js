@@ -171,6 +171,38 @@ ok('confirm torch', B.confirmText({ type: 'torch', on: true }) === 'Flashlight o
   eq('no fast key url still prefixed', noFastKey.url, 'http://hermes.test:8642/p/loona-fast/v1/chat/completions');
 }
 
+/* ── buildRequest: HA entity + note injection ───────────────────── */
+const plainReq = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }]);
+const sysHac = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { haContext: 'Φως Κουζίνας (light) = on\nΧαλάκι (switch) = off' });
+const hacSys = JSON.parse(sysHac.body).messages[0].content;
+eq('no opts → system untouched', JSON.parse(plainReq.body).messages[0].content, B.DEFAULT_CONFIG.system);
+ok('haContext appended', hacSys.indexOf('Live Home Assistant entities') > -1 &&
+   hacSys.indexOf('Φως Κουζίνας (light) = on') > -1);
+ok('haContext after default system', hacSys.indexOf('Φως Κουζίνας') > hacSys.indexOf('You are Loona'));
+const sysNote = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { note: 'Your last action failed: no light matched "kouzina".' });
+ok('note appended', JSON.parse(sysNote.body).messages[0].content.indexOf('no light matched') > -1);
+const sysBoth = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { haContext: 'A = on', note: 'N1' });
+const bothSys = JSON.parse(sysBoth.body).messages[0].content;
+ok('haContext before note', bothSys.indexOf('A = on') < bothSys.indexOf('N1'));
+eq('url untouched by opts', sysHac.url, 'http://h:8642/v1/chat/completions');
+
+/* haPrompt formatting */
+eq('haPrompt formats', B.haPrompt([
+  { name: 'Φως Κουζίνας', domain: 'light', state: 'on' },
+  { name: 'Thermostat', domain: 'climate', state: '21.5' },
+]), 'Φως Κουζίνας (light) = on\nThermostat (climate) = 21.5');
+eq('haPrompt drops noise domains', B.haPrompt([
+  { name: 'Phone tracker', domain: 'device_tracker', state: 'home' },
+  { name: 'Unlock routine', domain: 'automation', state: 'on' },
+  { name: 'Πρίζα', domain: 'switch', state: 'off' },
+]), 'Πρίζα (switch) = off');
+eq('haPrompt null safe', B.haPrompt(null), '');
+ok('haPrompt caps at 100', B.haPrompt(Array.from({ length: 150 }, (_, i) =>
+  ({ name: 'N' + i, domain: 'light', state: 'on' }))).split('\n').length === 100);
+
 /* ── regression: local intents still route locally (no Hermes) ─────── */
 {
   // harmless commands execute locally, Hermes not involved
@@ -233,6 +265,39 @@ ok('confirm torch', B.confirmText({ type: 'torch', on: true }) === 'Flashlight o
   eq('play some lofi music', B.parseIntent('play some lofi music', NOW),
     { type: 'youtube', query: 'some lofi music', play: true });
 }
+
+/* ── spoken error lines ─────────────────────────────────────────── */
+eq('banned spoken el', B.spokenError('Home Assistant has banned 192.168.1.13 (retry in 30 min). Clear ip_bans.yaml', 'el-GR'),
+  'Το Home Assistant με έκλεισε για λίγο — ξεμπλόκαρέ το.');
+eq('banned spoken en', B.spokenError('Home Assistant has banned 192.168.1.13 (retry in 30 min)', 'en-US'),
+  'Home Assistant blocked this phone for a while.');
+eq('no match spoken el', B.spokenError('no light matched "kouzina"', 'el-GR'), 'Δεν βρήκα αυτή τη συσκευα.');
+eq('no match spoken en', B.spokenError('no light matched "kouzina"', 'en-US'), "I couldn't find that device.");
+eq('not configured spoken en', B.spokenError('home assistant not configured', 'en-US'), "Home Assistant isn't set up yet.");
+eq('not signed in spoken en', B.spokenError('not signed in — enter your Home Assistant account', 'en-US'), 'Home Assistant sign-in needed.');
+eq('unknown host spoken en', B.spokenError('cannot find homeassistant.local — use the home assistant IP', 'en-US'), "I can't reach Home Assistant.");
+eq('unhandled error → null', B.spokenError('something entirely new', 'en-US'), null);
+eq('empty error → null', B.spokenError('', 'en-US'), null);
+eq('token rejected spoken el', B.spokenError('token rejected — create a new long-lived token', 'el-GR'), 'Το token δεν αποδέχεται — βάλε καινούργιο.');
+
+/* ── ha state action ────────────────────────────────────────────── */
+let s = B.normalizeAction({ type: 'ha', action: 'state', target: 'kouzina' }, NOW);
+eq('normalize state', s, { type: 'ha', domain: 'light', service: 'state', target: 'kouzina' });
+s = B.normalizeAction({ type: 'ha', service: 'state' }, NOW);
+eq('normalize state (service form, no target)', s, { type: 'ha', domain: 'light', service: 'state', target: null });
+eq('confirm text for state (en)', B.confirmText({ type: 'ha', domain: 'light', service: 'state', target: 'k' }, NOW, 'en-US'), 'Checking the lights in k.');
+eq('confirm text for state (gr)', B.confirmText({ type: 'ha', domain: 'light', service: 'state', target: 'k' }, NOW, 'el-GR'), 'Ελέγχω τα φώτα στο k.');
+eq('state line single on (en)', B.haStateText({ entities: [{ name: 'Kitchen light', domain: 'light', state: 'on' }] }, 'en-US'),
+  'Kitchen light is on.');
+eq('state line single off (gr)', B.haStateText({ entities: [{ name: 'Φως Κουζίνας', domain: 'light', state: 'off' }] }, 'el-GR'),
+  'Φως Κουζίνας είναι κλειστό.');
+eq('state line temperature (en)', B.haStateText({ entities: [{ name: 'Thermostat', domain: 'climate', state: '21.5' }] }, 'en-US'),
+  'Thermostat is at 21.5 degrees.');
+eq('state line unavailable (gr)', B.haStateText({ entities: [{ name: 'Χαλάκι', domain: 'switch', state: 'unavailable' }] }, 'el-GR'),
+  'Χαλάκι δεν απαντά.');
+eq('state line empty (en)', B.haStateText({ entities: [] }, 'en-US'), "I couldn't find that.");
+ok('state line multi lists up to 3', /^A: on; B: off/.test(B.haStateText({ entities: [
+  { name: 'A', domain: 'light', state: 'on' }, { name: 'B', domain: 'light', state: 'off' }] }, 'en-US')));
 
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
