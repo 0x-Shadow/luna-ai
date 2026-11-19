@@ -2267,10 +2267,11 @@
         else speakLine(line);
       }).catch(err => {
         console.warn('[Action] failed:', action.type, err);
-        const msg = tr('Δεν τα κατάφερα', "I couldn't do that") +
+        const full = tr('Δεν τα κατάφερα', "I couldn't do that") +
           (err && err.error ? ' — ' + err.error : '.');
-        showCard(action.type, msg, 'err');
-        speakLine(msg);
+        showCard(action.type, full, 'err');
+        const spoken = PALBrain.spokenError(err && err.error, voiceLang());
+        speakLine(spoken || full);
       });
     }
 

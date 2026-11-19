@@ -234,5 +234,19 @@ ok('confirm torch', B.confirmText({ type: 'torch', on: true }) === 'Flashlight o
     { type: 'youtube', query: 'some lofi music', play: true });
 }
 
+/* ── spoken error lines ─────────────────────────────────────────── */
+eq('banned spoken el', B.spokenError('Home Assistant has banned 192.168.1.13 (retry in 30 min). Clear ip_bans.yaml', 'el-GR'),
+  'Το Home Assistant με έκλεισε για λίγο — ξεμπλόκαρέ το.');
+eq('banned spoken en', B.spokenError('Home Assistant has banned 192.168.1.13 (retry in 30 min)', 'en-US'),
+  'Home Assistant blocked this phone for a while.');
+eq('no match spoken el', B.spokenError('no light matched "kouzina"', 'el-GR'), 'Δεν βρήκα αυτή τη συσκευα.');
+eq('no match spoken en', B.spokenError('no light matched "kouzina"', 'en-US'), "I couldn't find that device.");
+eq('not configured spoken en', B.spokenError('home assistant not configured', 'en-US'), "Home Assistant isn't set up yet.");
+eq('not signed in spoken en', B.spokenError('not signed in — enter your Home Assistant account', 'en-US'), 'Home Assistant sign-in needed.');
+eq('unknown host spoken en', B.spokenError('cannot find homeassistant.local — use the home assistant IP', 'en-US'), "I can't reach Home Assistant.");
+eq('unhandled error → null', B.spokenError('something entirely new', 'en-US'), null);
+eq('empty error → null', B.spokenError('', 'en-US'), null);
+eq('token rejected spoken el', B.spokenError('token rejected — create a new long-lived token', 'el-GR'), 'Το token δεν αποδέχεται — βάλε καινούργιο.');
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

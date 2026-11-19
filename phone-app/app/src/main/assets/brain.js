@@ -944,9 +944,29 @@
     }
   }
 
+  // Bridge errors are written for logs; TTS needs one short spoken line.
+  // Returns null when nothing matches so the caller can fall back.
+  function spokenError(errMsg, lang) {
+    const e = String(errMsg || '');
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    if (!e) return null;
+    if (/banned/i.test(e)) return el
+      ? 'Το Home Assistant με έκλεισε για λίγο — ξεμπλόκαρέ το.'
+      : 'Home Assistant blocked this phone for a while.';
+    if (/no \w+ matched/i.test(e)) return el ? 'Δεν βρήκα αυτή τη συσκευα.' : "I couldn't find that device.";
+    if (/not signed in/i.test(e)) return el ? 'Χρειάζεται σύνδεση στο Home Assistant.' : 'Home Assistant sign-in needed.';
+    if (/not configured/i.test(e)) return el ? 'Δεν έχω ρυθμιστεί στο Home Assistant.' : "Home Assistant isn't set up yet.";
+    if (/token rejected/i.test(e)) return el ? 'Το token δεν αποδέχεται — βάλε καινούργιο.' : 'The HA token was rejected — create a new one.';
+    if (/cannot find|unreachable|UnknownHost/i.test(e)) return el ? 'Δεν βρίσκω το Home Assistant.' : "I can't reach Home Assistant.";
+    if (/answered 40[13]/.test(e)) return el ? 'Το Home Assistant με απορρίπτει.' : 'Home Assistant rejected the request.';
+    if (/answered 5\d\d/.test(e)) return el ? 'Το Home Assistant έχει πρόβλημα.' : 'Home Assistant has a server problem.';
+    if (/answered \d+/.test(e)) return el ? 'Το Home Assistant απάντησε λάθος.' : 'Home Assistant answered with an error.';
+    return null;
+  }
+
   return {
     WAKE_RE, isWakeToken, deaccent, splitWake, parseRelative, parseRelativeGr, parseClock, parseWhen, parseWhenGr, parseGreek,
     parseIntent, confirmText, friendlyDuration, friendlyWhen,
-    DEFAULT_CONFIG, buildRequest, parseReply, splitAction, normalizeAction, askWhenText
+    DEFAULT_CONFIG, buildRequest, parseReply, splitAction, normalizeAction, askWhenText, spokenError
   };
 }));
