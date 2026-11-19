@@ -299,5 +299,17 @@ eq('state line empty (en)', B.haStateText({ entities: [] }, 'en-US'), "I couldn'
 ok('state line multi lists up to 3', /^A: on; B: off/.test(B.haStateText({ entities: [
   { name: 'A', domain: 'light', state: 'on' }, { name: 'B', domain: 'light', state: 'off' }] }, 'en-US')));
 
+/* ── screen-aware Hermes ──────────────────────────────────────── */
+eq('screenPrompt formats elements', B.screenPrompt([
+  { role: 'android.widget.Button', name: 'Search', bounds: [100,200,300,260], clickable: true },
+  { role: 'android.widget.EditText', name: 'despacito', bounds: [50,300,400,380], clickable: true, editable: true },
+  { role: 'android.widget.ImageView', name: 'icon', bounds: [0,0,50,50], clickable: false },
+  { role: 'android.widget.EditText', name: 'hunter2', bounds: [10,10,200,40], clickable: true, secret: true },
+]),
+'Search (button)\ndespacito (edittext, editable)');
+eq('screenPrompt null safe', B.screenPrompt(null), '');
+ok('screenPrompt caps at 60', B.screenPrompt(Array.from({length: 80}, (_, i) =>
+  ({ role: 'Button', name: 'Item ' + i, bounds: [0,0,10,10], clickable: true }))).split('\n').length === 60);
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -838,6 +838,18 @@
       .join('\n');
   }
 
+  // Native snapshot elements → prompt lines Hermes can act on.
+  // Clickable/interactive elements only, no secrets, capped.
+  function screenPrompt(elements) {
+    if (!elements) return '';
+    return (elements || [])
+      .filter(e => e && e.clickable && !e.secret)
+      .slice(0, 60)
+      .map(e => (e.name || '') + ' (' + (e.role || '').replace(/.*\./, '').toLowerCase() + (e.editable ? ', editable' : '') + ')')
+      .filter(Boolean)
+      .join('\n');
+  }
+
   function buildRequest(cfg, history, opts) {
     const c = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     const o = opts || {};
@@ -848,6 +860,8 @@
     let sys = c.system;
     if (o.haContext) sys += '\n\nLive Home Assistant entities — use these exact names as "target":\n' + o.haContext;
     if (o.note) sys += '\n\n' + o.note;
+    if (o.screenContext) sys += '\n\nScreen context:\n' + o.screenContext;
+    if (o.screenNote) sys += '\n\n' + o.screenNote;
     const messages = [{ role: 'system', content: sys }].concat(
       (history || []).slice(-12).map(h => ({ role: h.role, content: h.text }))
     );
@@ -1008,6 +1022,6 @@
   return {
     WAKE_RE, isWakeToken, deaccent, splitWake, parseRelative, parseRelativeGr, parseClock, parseWhen, parseWhenGr, parseGreek,
     parseIntent, confirmText, friendlyDuration, friendlyWhen,
-    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError, haStateText
+    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError, haStateText, screenPrompt
   };
 }));
