@@ -808,7 +808,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             // session makes it worse. Rebuild the recognizer once, then back off
             // exponentially. (7 = NO_MATCH / 6 = SPEECH_TIMEOUT are the normal
             // end of a listen cycle and are handled below.)
-            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) busyErrors++
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == 11) busyErrors++
             if (!quietLoopError) speechEvent("error", null, sttError(error), error)
             if (listenMode == "loop" || listenMode == "conversation") {
                 val wait = when {
@@ -817,7 +817,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400
                     else -> (500 + clientErrors * 500).coerceAtMost(3000).toLong()
                 }
-                scheduleRestart(wait, rebuild = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+                scheduleRestart(wait, rebuild = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == 11)
             }
         }
         override fun onReadyForSpeech(params: Bundle?) {}
