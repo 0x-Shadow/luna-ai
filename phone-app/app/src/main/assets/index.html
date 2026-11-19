@@ -2195,7 +2195,6 @@
         case 'youtube':
           if (action.query && action.query.trim()) {
             action._screenAware = true;
-            resumeMediaAfterSpeech = true;
             call = runScreenAwareTask(action, saidText);
             break;
           }
@@ -2213,7 +2212,6 @@
           // inside the named app and tap the result, don't switch apps.
           if (action.query) {
             action._screenAware = true;
-            resumeMediaAfterSpeech = true;
             call = runScreenAwareTask(action, saidText);
             break;
           }
@@ -2363,7 +2361,6 @@
     // screen, decides what to tap/type, and speak the result. One retry on
     // failure with a fresh snapshot; then a spoken fallback.
     async function runScreenAwareTask(action, saidText) {
-      resumeMediaAfterSpeech = true;
       const snap = await screenSnapshot();
       const topPkg = snap.topPackage || '';
       const screenCtx = 'pkg=' + topPkg + '\n' + PALBrain.screenPrompt(snap.elements);
