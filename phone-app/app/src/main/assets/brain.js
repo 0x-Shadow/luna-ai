@@ -640,6 +640,7 @@
       case 'turn_on':    return 'Turning on the ' + d.en + where + '.';
       case 'turn_off':   return 'Turning off the ' + d.en + where + '.';
       case 'set_temperature': return 'Temperature set to ' + a.value + ' degrees.';
+      case 'state':    return 'Checking the ' + d.en + where + '.';
       case 'toggle':     return 'Toggling the ' + d.en + where + '.';
       default:           return 'Okay.';
     }
@@ -652,6 +653,7 @@
       case 'turn_on':    return a.domain === 'light' ? 'Άνοιξα τα φώτα' + where + '.' : 'Ενεργοποίησα τον ' + d.gr + where + '.';
       case 'turn_off':   return a.domain === 'light' ? 'Έκλεισα τα φώτα' + where + '.' : 'Απενεργοποίησα τον ' + d.gr + where + '.';
       case 'set_temperature': return 'Η θερμοκρασία στους ' + a.value + ' βαθμούς.';
+      case 'state':    return 'Ελέγχω τα ' + (a.domain === 'light' ? 'φώτα' : d.gr) + where + '.';
       default:           return 'Εντάξει.';
     }
   }
@@ -797,7 +799,8 @@
     '  reminder|alarm: {title, when}   when = "in 10 minutes", "at 7:30 pm", "tomorrow at 9"',
     '  timer: {minutes|seconds}',
     '  torch: {on:true|false}',
-    '  ha: {domain:"light"|"climate"|"switch", service:"turn_on"|"turn_off"|"set_temperature", target:"room or device name"|null, value:degrees}',
+    '  ha: {domain:"light"|"climate"|"switch"|"cover", service:"turn_on"|"turn_off"|"set_temperature", target:"room or device name"|null, value:degrees}',
+    '  ha state: {action:"state", target:"room or device name"|null}   (read-only: asks the current state)',
     '  volume: {level:0-100} or {op:"up"|"down"|"mute"}',
     '  brightness: {level:0-100} or {op:"up"|"down"}',
     '  openApp: {query}      search: {query}      youtube: {query}',
@@ -905,6 +908,10 @@
       }
       case 'torch': return { type: 'torch', on: a.on !== false };
       case 'ha': {
+        if (String(a.action || a.service || '').toLowerCase() === 'state') {
+          return { type: 'ha', domain: String(a.domain || 'light'), service: 'state',
+                   target: a.target ? String(a.target) : null };
+        }
         const svc = String(a.service || (a.on === false ? 'turn_off' : 'turn_on'));
         const out = { type: 'ha', domain: String(a.domain || 'light'), service: svc,
                       target: a.target ? String(a.target) : null };
@@ -978,9 +985,29 @@
     return null;
   }
 
+  // {entities:[{name,domain,state,unit}]} → one spoken sentence.
+  function haStateText(res, lang) {
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    const list = ((res && res.entities) || []).slice(0, 3);
+    if (!list.length) return el ? 'Δεν βρήκα αυτό που έψαχνας.' : "I couldn't find that.";
+    const label = (e) => {
+      if (e.state === 'on') return el ? ' είναι ανοιχτό.' : ' is on.';
+      if (e.state === 'off') return el ? ' είναι κλειστό.' : ' is off.';
+      if (e.state === 'unavailable' || e.state === 'unknown') return el ? ' δεν απαντά.' : ' is unavailable.';
+      const n = parseFloat(e.state);
+      if (!isNaN(n) && (e.domain === 'climate' || (e.unit && /°/.test(e.unit)))) {
+        return el ? ' είναι στους ' + n + ' βαθμούς.' : ' is at ' + n + ' degrees.';
+      }
+      if (!isNaN(n) && e.unit) return el ? ': ' + n + ' ' + e.unit + '.' : ': ' + n + ' ' + e.unit + '.';
+      return (el ? ' είναι ' : ' is ') + e.state + '.';
+    };
+    if (list.length === 1) return list[0].name + label(list[0]);
+    return list.map(e => e.name + ': ' + e.state).join('; ') + '.';
+  }
+
   return {
     WAKE_RE, isWakeToken, deaccent, splitWake, parseRelative, parseRelativeGr, parseClock, parseWhen, parseWhenGr, parseGreek,
     parseIntent, confirmText, friendlyDuration, friendlyWhen,
-    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError
+    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError, haStateText
   };
 }));

@@ -2149,14 +2149,17 @@
         case 'cancel':     call = Bridge.call('cancel', { kind: action.all ? 'all' : action.kind }, 10000); break;
         case 'torch':      call = Bridge.call('torch', { on: action.on }); break;
         case 'ha': {
-          // Home Assistant: resolve config native-side, run the service call.
-          call = Bridge.call('ha', {
-            action: 'call',
-            domain: action.domain || 'light',
-            service: action.service || 'turn_on',
-            target: action.target || '',
-            value: action.value
-          }, 15000);
+          // Home Assistant: state queries are read-only; everything else is a service call.
+          call = action.service === 'state'
+            ? Bridge.call('ha', { action: 'state', domain: action.domain || 'light',
+                                  target: action.target || '' }, 15000)
+            : Bridge.call('ha', {
+              action: 'call',
+              domain: action.domain || 'light',
+              service: action.service || 'turn_on',
+              target: action.target || '',
+              value: action.value
+            }, 15000);
           break;
         }
         case 'brightness': call = Bridge.call('brightness', { value: action.value, op: action.op }); break;
@@ -2253,6 +2256,8 @@
           line = res.cancelled
             ? PALBrain.confirmText(action, Date.now(), voiceLang())
             : tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
+        } else if (action.type === 'ha' && action.service === 'state') {
+          line = PALBrain.haStateText(res, voiceLang());
         } else {
           line = PALBrain.confirmText(action, Date.now(), voiceLang());
         }

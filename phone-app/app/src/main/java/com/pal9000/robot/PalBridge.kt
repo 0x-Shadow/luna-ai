@@ -2171,7 +2171,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             "login" -> io.execute { haLogin(requestId, p) }
             "discover" -> haDiscover(requestId)
             "states" -> io.execute { haStates(requestId) }
-            "call" -> io.execute { haCall(requestId, p) }
+            "state"  -> io.execute { haState(requestId, p) }
+            "call"   -> io.execute { haCall(requestId, p) }
             else -> resolve(requestId, false, err("unknown ha action"))
         }
     }
@@ -2505,6 +2506,45 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         }
     }
 
+    /** Resolve a spoken target to entity ids within the domain(s).
+     *  Shared by service calls and read-only state queries. */
+    private fun haResolveIds(arr: JSONArray, domain: String, target: String): JSONArray {
+        val ids = JSONArray()
+        val needle = haNormalize(target)
+        // Most wall switches here are Sonoff *switches*, not light.* entities,
+        // so a named light also searches switches. Unnamed "all lights"
+        // stays inside the requested domain — otherwise it would flip
+        // every plug in the house.
+        val domains = if (target.isBlank()) setOf(domain) else when (domain) {
+            "light" -> setOf("light", "switch", "input_boolean")
+            "switch" -> setOf("switch", "light", "input_boolean")
+            "cover" -> setOf("cover", "switch")
+            else -> setOf(domain)
+        }
+        val exact = JSONArray()
+        val loose = JSONArray()
+        for (i in 0 until arr.length()) {
+            val st = arr.getJSONObject(i)
+            val id = st.optString("entity_id")
+            val dom = id.substringBefore('.', "")
+            if (dom !in domains) continue
+            if (target.isBlank()) { ids.put(id); continue }
+            val attrs = st.optJSONObject("attributes") ?: JSONObject()
+            val name = haNormalize(attrs.optString("friendly_name", id))
+            // "bedroom" must not also hit "parent bedroom": exact names win.
+            when {
+                name == needle || haNormalize(id) == needle -> exact.put(id)
+                name.contains(needle) || needle.contains(name) || haNormalize(id).contains(needle) -> loose.put(id)
+            }
+        }
+        if (exact.length() > 0) {
+            for (i in 0 until exact.length()) ids.put(exact.getString(i))
+        } else {
+            for (i in 0 until loose.length()) ids.put(loose.getString(i))
+        }
+        return ids
+    }
+
     private fun haCall(requestId: String, p: JSONObject) {
         val base = haPrefs().getString("url", "") ?: ""
         if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
@@ -2523,38 +2563,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                 ids.put(single)
             } else if (target.isNotBlank() || service == "set_temperature") {
                 val arr = haStatesRaw(base)
-                val needle = haNormalize(target)
-                // Most wall switches here are Sonoff *switches*, not light.* entities,
-                // so a named light also searches switches. Unnamed "all lights"
-                // stays inside the requested domain — otherwise it would flip
-                // every plug in the house.
-                val domains = if (target.isBlank()) setOf(domain) else when (domain) {
-                    "light" -> setOf("light", "switch", "input_boolean")
-                    "switch" -> setOf("switch", "light", "input_boolean")
-                    "cover" -> setOf("cover", "switch")
-                    else -> setOf(domain)
-                }
-                val exact = JSONArray()
-                val loose = JSONArray()
-                for (i in 0 until arr.length()) {
-                    val st = arr.getJSONObject(i)
-                    val id = st.optString("entity_id")
-                    val dom = id.substringBefore('.', "")
-                    if (dom !in domains) continue
-                    if (target.isBlank()) { ids.put(id); continue }
-                    val attrs = st.optJSONObject("attributes") ?: JSONObject()
-                    val name = haNormalize(attrs.optString("friendly_name", id))
-                    // "bedroom" must not also hit "parent bedroom": exact names win.
-                    when {
-                        name == needle || haNormalize(id) == needle -> exact.put(id)
-                        name.contains(needle) || needle.contains(name) || haNormalize(id).contains(needle) -> loose.put(id)
-                    }
-                }
-                if (exact.length() > 0) {
-                    for (i in 0 until exact.length()) ids.put(exact.getString(i))
-                } else {
-                    for (i in 0 until loose.length()) ids.put(loose.getString(i))
-                }
+                val matched = haResolveIds(arr, domain, target)
+                for (i in 0 until matched.length()) ids.put(matched.getString(i))
                 if (ids.length() == 0) {
                     resolve(requestId, false, err("no $domain matched \"$target\"")); return
                 }
@@ -2582,6 +2592,42 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             Log.w(TAG, "[HA] call failed: ${e.message}")
             resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
         } finally { try { conn?.disconnect() } catch (e: Exception) { } }
+    }
+
+    /** Read-only state query: {domain, target} → matching entities with
+     *  current state. Never posts a service call. */
+    private fun haState(requestId: String, p: JSONObject) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        val domain = p.optString("domain", "light")
+        val target = p.optString("target", "").trim()
+        try {
+            val arr = haStatesRaw(base)
+            val ids = haResolveIds(arr, domain, target)
+            if (ids.length() == 0) {
+                resolve(requestId, false, err("no $domain matched \"$target\"")); return
+            }
+            val idSet = mutableSetOf<String>()
+            for (i in 0 until ids.length()) idSet.add(ids.getString(i))
+            val out = JSONArray()
+            for (i in 0 until arr.length()) {
+                val st = arr.getJSONObject(i)
+                val id = st.optString("entity_id")
+                if (id !in idSet) continue
+                val attrs = st.optJSONObject("attributes") ?: JSONObject()
+                out.put(JSONObject()
+                    .put("id", id)
+                    .put("name", attrs.optString("friendly_name", id))
+                    .put("domain", id.substringBefore('.', ""))
+                    .put("state", st.optString("state"))
+                    .put("unit", attrs.optString("unit_of_measurement", "")))
+            }
+            Diag.add("home assistant: state.$domain → ${out.length()} entity(ies) for \"$target\"")
+            resolve(requestId, true, JSONObject().put("entities", out).toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] state failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        }
     }
 
     /** Lowercase + strip accents so "κουζίνα" matches "Kouzina"/"Κουζίνα". */

@@ -280,5 +280,24 @@ eq('unhandled error → null', B.spokenError('something entirely new', 'en-US'),
 eq('empty error → null', B.spokenError('', 'en-US'), null);
 eq('token rejected spoken el', B.spokenError('token rejected — create a new long-lived token', 'el-GR'), 'Το token δεν αποδέχεται — βάλε καινούργιο.');
 
+/* ── ha state action ────────────────────────────────────────────── */
+let s = B.normalizeAction({ type: 'ha', action: 'state', target: 'kouzina' }, NOW);
+eq('normalize state', s, { type: 'ha', domain: 'light', service: 'state', target: 'kouzina' });
+s = B.normalizeAction({ type: 'ha', service: 'state' }, NOW);
+eq('normalize state (service form, no target)', s, { type: 'ha', domain: 'light', service: 'state', target: null });
+eq('confirm text for state (en)', B.confirmText({ type: 'ha', domain: 'light', service: 'state', target: 'k' }, NOW, 'en-US'), 'Checking the lights in k.');
+eq('confirm text for state (gr)', B.confirmText({ type: 'ha', domain: 'light', service: 'state', target: 'k' }, NOW, 'el-GR'), 'Ελέγχω τα φώτα στο k.');
+eq('state line single on (en)', B.haStateText({ entities: [{ name: 'Kitchen light', domain: 'light', state: 'on' }] }, 'en-US'),
+  'Kitchen light is on.');
+eq('state line single off (gr)', B.haStateText({ entities: [{ name: 'Φως Κουζίνας', domain: 'light', state: 'off' }] }, 'el-GR'),
+  'Φως Κουζίνας είναι κλειστό.');
+eq('state line temperature (en)', B.haStateText({ entities: [{ name: 'Thermostat', domain: 'climate', state: '21.5' }] }, 'en-US'),
+  'Thermostat is at 21.5 degrees.');
+eq('state line unavailable (gr)', B.haStateText({ entities: [{ name: 'Χαλάκι', domain: 'switch', state: 'unavailable' }] }, 'el-GR'),
+  'Χαλάκι δεν απαντά.');
+eq('state line empty (en)', B.haStateText({ entities: [] }, 'en-US'), "I couldn't find that.");
+ok('state line multi lists up to 3', /^A: on; B: off/.test(B.haStateText({ entities: [
+  { name: 'A', domain: 'light', state: 'on' }, { name: 'B', domain: 'light', state: 'off' }] }, 'en-US')));
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
