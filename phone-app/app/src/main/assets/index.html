@@ -1999,6 +1999,7 @@
     // ── turn controller ──
     let pendingWhen = null;    // {kind, partial} while asking "when?"
     let pendingConfirm = null; // callback while waiting for a spoken "yes"
+    let lastHa = null;         // {domain, target, at} of the last successful ha command, for follow-ups
     let resumeMediaAfterSpeech = false; // TTS takes audio focus and pauses the player
     let turnActive = false;
     let wakeFired = false;
@@ -2268,6 +2269,9 @@
           }
         }
         showCard(action.type, line, 'ok');
+        if (action.type === 'ha' && action.service !== 'state') {
+          lastHa = { domain: action.domain || 'light', target: action.target || null, at: Date.now() };
+        }
         if (silent) { console.log('[Action] ' + action.type + ' → ' + line); endTurn(); }
         else speakLine(line);
       }).catch(err => {
@@ -2378,8 +2382,16 @@
       // missing Hermes URL never waits on the bridge.
       const entities = await haContextEntities();
       const haContext = PALBrain.haPrompt(entities);
+      // Follow-up note from the last HA command, so "and in the bedroom"
+      // applies to the previous target. A caller-supplied note (retry) wins.
+      let note = (opts && opts.note) || '';
+      if (!note && lastHa && Date.now() - lastHa.at < 10 * 60000) {
+        note = 'Previous command: ' + lastHa.domain +
+               (lastHa.target ? ' for "' + lastHa.target + '"' : ' (all)') +
+               '. If this is a short follow-up like "and in the bedroom", apply it to that previous command.';
+      }
       const reqOpts = { stream: true, haContext: haContext || undefined,
-                        note: (opts && opts.note) || undefined };
+                        note: note || undefined };
       const req = PALBrain.buildRequest(cfg, hermesHistory, reqOpts);
       console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
