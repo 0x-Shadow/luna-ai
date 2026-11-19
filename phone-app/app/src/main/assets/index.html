@@ -2283,15 +2283,18 @@
     });
 
     // HA entity snapshot for the LLM's eyes. 60 s JS cache mirrors the
-    // native cache; any failure just means "no context this turn".
+    // native cache; a failed fetch backs off 30 s and just means "no context".
     let haEntityCache = { at: 0, entities: null };
     async function haContextEntities() {
       if (haEntityCache.entities && Date.now() - haEntityCache.at < 60000) return haEntityCache.entities;
+      if (!haEntityCache.entities && Date.now() - haEntityCache.at < 30000) return null;
       try {
         const r = await Bridge.call('ha', { action: 'states' }, 6000);
         haEntityCache = { at: Date.now(), entities: (r && r.entities) || [] };
       } catch (e) {
-        if (!haEntityCache.entities) haEntityCache = { at: Date.now() - 30000, entities: null };
+        // Fresh `at` arms the gates above: no snapshot → 30 s retry backoff;
+        // a stale snapshot is served for a full 60 s instead of refetched every turn.
+        haEntityCache = { at: Date.now(), entities: haEntityCache.entities || null };
         console.warn('[HA] entity context unavailable:', e && e.error);
       }
       return haEntityCache.entities;
@@ -2308,12 +2311,6 @@
       if (hermesHistory.length > 24) hermesHistory = hermesHistory.slice(-24);
 
       const cfg = hermesCfg();
-      const entities = await haContextEntities();
-      const haContext = PALBrain.haPrompt(entities);
-      const reqOpts = { stream: true, haContext: haContext || undefined,
-                        note: (opts && opts.note) || undefined };
-      const req = PALBrain.buildRequest(cfg, hermesHistory, reqOpts);
-      console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
       const t0 = performance.now();
       let firstTokenAt = 0, firstSpeechAt = 0;
@@ -2371,6 +2368,15 @@
                      "Hermes isn't configured yet. Open settings and add the server URL and API key."));
         return;
       }
+
+      // HA entity context for the request — after the unconfigured check so a
+      // missing Hermes URL never waits on the bridge.
+      const entities = await haContextEntities();
+      const haContext = PALBrain.haPrompt(entities);
+      const reqOpts = { stream: true, haContext: haContext || undefined,
+                        note: (opts && opts.note) || undefined };
+      const req = PALBrain.buildRequest(cfg, hermesHistory, reqOpts);
+      console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
       for (let attempt = 0; attempt < 2 && !res; attempt++) {
         const useFast = attempt === 0 && cfg.pathPrefix;
