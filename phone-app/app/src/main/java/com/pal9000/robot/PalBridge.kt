@@ -2234,8 +2234,14 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                         override fun onResolveFailed(i: android.net.nsd.NsdServiceInfo?, errorCode: Int) { }
                         override fun onServiceResolved(r: android.net.nsd.NsdServiceInfo) {
                             if (done.get()) return
-                            val host = r.host?.hostAddress ?: return
-                            val url = "http://$host:${r.port}"
+                            val raw = r.host?.hostAddress ?: return
+                            // IPv6 needs brackets inside a URL, and a %zone
+                            // suffix (link-local) is not URL-legal at all —
+                            // without this a v6 result saves a broken URL.
+                            val host = raw.substringBefore('%')
+                            val url = "http://" +
+                                (if (host.contains(':')) "[$host]" else host) +
+                                ":${r.port}"
                             val e = haPrefs().edit()
                             if ((haPrefs().getString("url", "") ?: "").isBlank()) e.putString("url", url)
                             e.apply()
@@ -2301,17 +2307,27 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             val step = haPost("$base/auth/login_flow/$flowId", JSONObject()
                 .put("client_id", clientId).put("username", user).put("password", pass))
             val type = step.optString("type")
-            if (type == "form" && step.optJSONObject("errors") != null) {
-                val msg = step.optJSONObject("errors")?.keys()?.asSequence()?.joinToString() ?: "login rejected"
-                resolve(requestId, false, err("login rejected: $msg")); return
-            }
             if (type != "create_entry") {
-                val fields = step.optJSONArray("step")?.toString() ?: ""
-                resolve(requestId, false, err("extra step needed (2FA?) $fields".trim())); return
+                // HA answers 200 + {type:"form"} for bad credentials and for
+                // extra steps (MFA). errors.base carries the real reason —
+                // listing the error *keys* used to print "login rejected: base".
+                val errors = step.optJSONObject("errors")
+                val base = errors?.optString("base") ?: ""
+                val stepId = step.optString("step_id", "")
+                resolve(requestId, false, err(when {
+                    base == "invalid_auth" -> "wrong username or password"
+                    base.isNotBlank() -> "login failed: $base"
+                    stepId.isNotBlank() && stepId != "init" && stepId != "login" ->
+                        "extra step needed ($stepId) — paste a long-lived token instead"
+                    else -> "login failed — check username and password"
+                }))
+                return
             }
             val code = step.optString("result")
-            val tok = haPost("$base/auth/token", JSONObject()
-                .put("grant_type", "authorization_code").put("code", code).put("client_id", clientId))
+            val tok = haPostForm("$base/auth/token", mapOf(
+                "grant_type" to "authorization_code",
+                "code" to code,
+                "client_id" to clientId))
             storeHaTokens(tok)
             Diag.add("home assistant: signed in")
             resolve(requestId, true, JSONObject().put("signedIn", true).toString())
@@ -2348,9 +2364,10 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             val base = p2.getString("url", "") ?: ""
             if (base.isBlank()) return tok2
             return try {
-                val t = haPost("$base/auth/token", JSONObject()
-                    .put("grant_type", "refresh_token").put("refresh_token", refresh)
-                    .put("client_id", "$base/"))
+                val t = haPostForm("$base/auth/token", mapOf(
+                    "grant_type" to "refresh_token",
+                    "refresh_token" to refresh,
+                    "client_id" to "$base/"))
                 storeHaTokens(t)
                 t.optString("access_token", tok2)
             } catch (e: Exception) {
@@ -2360,16 +2377,33 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         }
     }
 
-    private fun haPost(url: String, body: JSONObject): JSONObject {
+    private fun haPost(url: String, body: JSONObject): JSONObject =
+        haPostRaw(url, "application/json", body.toString())
+
+    /**
+     * POST form-encoded — the only encoding /auth/token accepts. aiohttp's
+     * request.post() returns an empty form for any other content type, so a
+     * JSON body arrives at HA as if nothing was sent and it answers
+     * 400 "Invalid client id" (login then fails after the password was right).
+     */
+    private fun haPostForm(url: String, fields: Map<String, String>): JSONObject {
+        val body = fields.entries.joinToString("&") { (k, v) ->
+            java.net.URLEncoder.encode(k, "UTF-8") + "=" +
+                java.net.URLEncoder.encode(v, "UTF-8")
+        }
+        return haPostRaw(url, "application/x-www-form-urlencoded; charset=utf-8", body)
+    }
+
+    private fun haPostRaw(url: String, contentType: String, body: String): JSONObject {
         var conn: HttpURLConnection? = null
         try {
             conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 5000
             conn.readTimeout = 10_000
-            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Content-Type", contentType)
             conn.doOutput = true
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
             val code = conn.responseCode
             val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } } ?: ""
