@@ -2393,34 +2393,21 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
      * JSON body arrives at HA as if nothing was sent and it answers
      * 400 "Invalid client id" (login then fails after the password was right).
      */
-    private fun haPostForm(url: String, fields: Map<String, String>): JSONObject {
-        val body = fields.entries.joinToString("&") { (k, v) ->
-            java.net.URLEncoder.encode(k, "UTF-8") + "=" +
-                java.net.URLEncoder.encode(v, "UTF-8")
-        }
-        return haPostRaw(url, "application/x-www-form-urlencoded; charset=utf-8", body)
-    }
+    private fun haPostForm(url: String, fields: Map<String, String>): JSONObject =
+        postResponse(HaHttp.postForm(url, fields))
 
-    private fun haPostRaw(url: String, contentType: String, body: String): JSONObject {
-        var conn: HttpURLConnection? = null
-        try {
-            conn = URL(url).openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 5000
-            conn.readTimeout = 10_000
-            conn.setRequestProperty("Content-Type", contentType)
-            conn.doOutput = true
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-            val code = conn.responseCode
-            val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } } ?: ""
-            if (code == 403) {
-                haBannedUntil = System.currentTimeMillis() + 30L * 60 * 1000
-                throw IllegalStateException("Home Assistant has banned ${localIp()}. Clear ip_bans.yaml or change the phone's IP, then restart HA.")
-            }
-            if (code !in 200..299) throw IllegalStateException("home assistant answered $code ${txt.take(120)}")
-            return JSONObject(txt)
-        } finally { try { conn?.disconnect() } catch (e: Exception) { } }
+    private fun haPostRaw(url: String, contentType: String, body: String): JSONObject =
+        postResponse(HaHttp.post(url, contentType, body))
+
+    /** Apply HA-specific error semantics to a HaHttp.Resp (ban backoff,
+     *  non-2xx failure) and parse the body as JSON. */
+    private fun postResponse(r: HaHttp.Resp): JSONObject {
+        if (r.code == 403) {
+            haBannedUntil = System.currentTimeMillis() + 30L * 60 * 1000
+            throw IllegalStateException("Home Assistant has banned ${localIp()}. Clear ip_bans.yaml or change the phone's IP, then restart HA.")
+        }
+        if (r.code !in 200..299) throw IllegalStateException("home assistant answered ${r.code} ${r.body.take(120)}")
+        return JSONObject(r.body)
     }
 
     /** Settings "Test": proves the URL + token work and reports what HA knows. */
