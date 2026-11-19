@@ -2184,14 +2184,21 @@
         case 'dial':       call = Bridge.call('dial', { number: action.number, contact: action.contact }); break;
         case 'search': {
           if (action.query && action.query.trim()) {
-            call = Bridge.call('search', { query: action.query });
-          } else {
-            // "use google" / "open google" with no query → open Google homepage.
-            call = Bridge.call('url', { url: 'https://google.com' });
+            action._screenAware = true;
+            call = runScreenAwareTask(action, saidText);
+            break;
           }
+          // "use google" / "open google" with no query → open Google homepage.
+          call = Bridge.call('url', { url: 'https://google.com' });
           break;
         }
         case 'youtube':
+          if (action.query && action.query.trim()) {
+            action._screenAware = true;
+            resumeMediaAfterSpeech = true;
+            call = runScreenAwareTask(action, saidText);
+            break;
+          }
           if (action.play !== false) resumeMediaAfterSpeech = true;
           call = Bridge.call('youtube', { query: action.query, play: action.play !== false });
           break;
@@ -2205,10 +2212,9 @@
           // "play despacito" / "play despacito on spotify" names a song: search
           // inside the named app and tap the result, don't switch apps.
           if (action.query) {
+            action._screenAware = true;
             resumeMediaAfterSpeech = true;
-            call = action.app === 'youtube'
-              ? Bridge.call('youtube', { query: action.query, play: true })
-              : Bridge.call('spotify', { query: action.query }, 20000);
+            call = runScreenAwareTask(action, saidText);
             break;
           }
           if (action.app === 'youtube') {
@@ -2263,6 +2269,9 @@
             : tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
         } else if (action.type === 'ha' && action.service === 'state') {
           line = PALBrain.haStateText(res, voiceLang());
+        } else if (action._screenAware) {
+          // Hermes already spoke its line inside runScreenAwareTask; card only.
+          line = PALBrain.confirmText(action, Date.now(), voiceLang());
         } else {
           line = PALBrain.confirmText(action, Date.now(), voiceLang());
         }
@@ -2277,7 +2286,7 @@
           lastHa = { domain: action.domain || 'light', target: action.target || null, at: Date.now() };
         }
         if (silent) { console.log('[Action] ' + action.type + ' → ' + line); endTurn(); }
-        else speakLine(line);
+        else if (!action._screenAware) speakLine(line);
       }).catch(async err => {
         console.warn('[Action] failed:', action.type, err);
         const full = tr('Δεν τα κατάφερα', "I couldn't do that") +
@@ -2301,6 +2310,12 @@
               return;
             }
           } catch (e) { /* fall through to plain error */ }
+        }
+        // Accessibility service not running → tell the user how to enable it.
+        if (action._screenAware && err && /accessibility|not running/i.test(err.error || '')) {
+          speakLine(tr('Ενεργοποίησε το PAL9000 στις Ρυθμίσεις › Πρόσβαση για να ελέγχω τις εφαρμογές στην οθόνη.',
+                       'Enable PAL9000 in Settings › Accessibility to control apps on screen.'));
+          return;
         }
         const spoken = PALBrain.spokenError(err && err.error, voiceLang());
         speakLine(spoken || full);
@@ -2330,6 +2345,50 @@
         console.warn('[HA] entity context unavailable:', e && e.error);
       }
       return haEntityCache.entities;
+    }
+
+    // Fetch the current screen (accessibility tree) so Hermes can see what's
+    // on screen before deciding what to tap. Returns empty elements when the
+    // accessibility service isn't running.
+    async function screenSnapshot() {
+      try {
+        const r = await Bridge.call('automation', { method: 'snapshot' }, 15000);
+        return r && r.result ? r.result : { elements: [], topPackage: '' };
+      } catch (e) {
+        return { elements: [], topPackage: '' };
+      }
+    }
+
+    // Search/music commands that need to act inside an app: Hermes sees the
+    // screen, decides what to tap/type, and speak the result. One retry on
+    // failure with a fresh snapshot; then a spoken fallback.
+    async function runScreenAwareTask(action, saidText) {
+      resumeMediaAfterSpeech = true;
+      const snap = await screenSnapshot();
+      const topPkg = snap.topPackage || '';
+      const screenCtx = 'pkg=' + topPkg + '\n' + PALBrain.screenPrompt(snap.elements);
+      const goal = action.type === 'search'
+        ? 'Search for "' + action.query + '" and open the top result.'
+        : action.type === 'youtube'
+          ? 'Search YouTube for "' + action.query + '" and play the top result.'
+          : 'Play "' + action.query + '" inside this app.';
+      const note = 'You are inside ' + topPkg + '. ' + goal +
+        ' Use only elements visible on screen. Tap search first if there is a search box, ' +
+        'type, then tap the result. If the target is not visible, scroll down or press back, ' +
+        'then try again. Output one @@ACTION runTask.';
+      await askHermes(action.query, { screenContext: screenCtx, screenNote: note });
+      // Verify the screen changed; if not, one Hermes retry with a fresh snapshot.
+      const after = await screenSnapshot();
+      const changed = after.elements.length !== snap.elements.length || after.topPackage !== topPkg;
+      if (!changed) {
+        const retryNote = 'The previous steps did not visibly change the screen (' + topPkg + '). ' +
+          'Try a different element: scroll down, press back, or tap a different visible item. ' +
+          'Output one @@ACTION runTask.';
+        await askHermes(action.query, {
+          screenContext: 'pkg=' + after.topPackage + '\n' + PALBrain.screenPrompt(after.elements),
+          screenNote: retryNote
+        });
+      }
     }
 
     async function askHermes(text, opts) {
