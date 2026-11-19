@@ -311,5 +311,16 @@ eq('screenPrompt null safe', B.screenPrompt(null), '');
 ok('screenPrompt caps at 60', B.screenPrompt(Array.from({length: 80}, (_, i) =>
   ({ role: 'Button', name: 'Item ' + i, bounds: [0,0,10,10], clickable: true }))).split('\n').length === 60);
 
+/* ── runTask action ───────────────────────────────────────────── */
+eq('normalize runTask', B.normalizeAction({ type: 'runTask', steps: [
+  { action: 'tap', target: 'Search' },
+  { action: 'type', target: 'search', text: 'despacito' },
+] }, NOW), { type: 'runTask', steps: [
+  { action: 'tap', target: 'Search' },
+  { action: 'type', target: 'search', text: 'despacito' },
+] });
+ok('confirmText runTask en', /Running \d+ app steps/.test(B.confirmText({ type: 'runTask', steps: [{action:'tap',target:'X'}] }, NOW, 'en-US')));
+ok('confirmText runTask gr', /Βάζω \d+ βήματα/.test(B.confirmText({ type: 'runTask', steps: [{action:'tap',target:'X'}] }, NOW, 'el-GR')));
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

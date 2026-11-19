@@ -711,6 +711,7 @@
         action.op === 'prev' ? 'Προηγούμενο.' :
         action.op === 'pause' ? 'Παύση.' : 'Παίζει.';
       case 'music':    return action.query ? 'Παίζω ' + action.query + '.' : 'Βάζω μουσική.';
+      case 'runTask':  return 'Βάζω ' + (action.steps || []).length + ' βήματα σε εφαρμογή.';
       case 'time':     return sentence('Είναι ' + new Date(now).toLocaleTimeString('el-GR', { hour: '2-digit', minute: '2-digit' }));
       case 'date':     return sentence('Σήμερα είναι ' + new Date(now).toLocaleDateString('el-GR', { weekday: 'long', day: 'numeric', month: 'long' }));
       case 'battery':  return 'Η μπαταρία είναι ' + (action.percent != null ? action.percent + ' τοις εκατό.' : 'κάτι που θα τσεκάρω.');
@@ -762,6 +763,7 @@
         action.op === 'prev' ? 'Going back.' :
         action.op === 'pause' ? 'Paused.' : 'Playing.';
       case 'music':    return action.query ? 'Playing ' + action.query + '.' : 'Music on.';
+      case 'runTask':  return 'Running ' + (action.steps || []).length + ' app steps.';
       case 'time':     return 'It\'s ' + new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
       case 'date':     return 'Today is ' + new Date(now).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + '.';
       case 'battery':  return 'Battery is ' + (action.percent != null ? action.percent + ' percent.' : 'something I\'ll check.');
@@ -947,6 +949,12 @@
       case 'url': return { type: 'url', url: String(a.url || '') };
       case 'media': return { type: 'media', op: String(a.op || 'toggle') };
       case 'music': return { type: 'music' };
+      case 'runtask': return { type: 'runTask', steps: (a.steps || []).map(s => {
+        const step = { action: String(s.action || '') };
+        if (s.target != null) step.target = String(s.target);
+        if (s.text != null) step.text = String(s.text);
+        return step;
+      }) };
       case 'notify': return { type: 'notify', title: cap(String(a.title || a.message || 'Noted')) };
       case 'cancel': return { type: 'cancel', kind: String(a.kind || 'reminder'), all: a.all !== false };
       case 'battery': return { type: 'battery' };
