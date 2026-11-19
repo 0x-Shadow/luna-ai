@@ -2154,17 +2154,22 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     private fun ha(requestId: String, p: JSONObject) {
         when (p.optString("action", "call")) {
             "config" -> {
-                val e = haPrefs().edit()
-                if (p.has("url")) e.putString("url", haNormalizeUrl(p.optString("url")))
-                if (p.has("token") && p.optString("token").isNotBlank()) {
-                    // A pasted long-lived token never expires: drop any old session.
-                    e.putString("token", p.optString("token").trim())
-                    e.remove("refresh")
-                    e.putLong("expires", 0L)
+                val saveUrl = p.has("url")
+                val saveToken = p.has("token") && p.optString("token").isNotBlank()
+                if (saveUrl || saveToken) {
+                    val e = haPrefs().edit()
+                    if (saveUrl) e.putString("url", haNormalizeUrl(p.optString("url")))
+                    if (saveToken) {
+                        // A pasted long-lived token never expires: drop any old session.
+                        e.putString("token", p.optString("token").trim())
+                        e.remove("refresh")
+                        e.putLong("expires", 0L)
+                    }
+                    e.apply()
+                    haStatesCache = null   // new server/token: drop cached entities
+                    haBannedUntil = 0L     // user reconfigured: allow retry
+                    Diag.add("home assistant: config saved")
                 }
-                e.apply()
-                haStatesCache = null   // new server/token: drop cached entities
-                haBannedUntil = 0L     // user reconfigured: allow retry
                 resolve(requestId, true, haConfigJson())
             }
             "test" -> io.execute { haTest(requestId) }
@@ -2373,6 +2378,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                 t.optString("access_token", tok2)
             } catch (e: Exception) {
                 Log.w(TAG, "[HA] token refresh failed: ${e.message}")
+                Diag.add("home assistant: token refresh failed — ${e.message}")
                 tok2
             }
         }
