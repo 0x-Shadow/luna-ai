@@ -824,6 +824,17 @@
             ACTION_DOC
   };
 
+  // Native /api/states rows → prompt lines the model can copy as "target".
+  // Keep the domains a person actually commands; cap so the prompt stays sane.
+  function haPrompt(entities) {
+    const KEEP = { light: 1, switch: 1, climate: 1, cover: 1, fan: 1,
+                   media_player: 1, lock: 1, sensor: 1, binary_sensor: 1 };
+    return (entities || []).filter(e => e && KEEP[e.domain])
+      .slice(0, 100)
+      .map(e => e.name + ' (' + e.domain + ') = ' + e.state)
+      .join('\n');
+  }
+
   function buildRequest(cfg, history, opts) {
     const c = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     const o = opts || {};
@@ -831,7 +842,10 @@
     const prefix = (c.pathPrefix || '').replace(/\/+$/, '');
     const key = (prefix && c.keyFast) ? c.keyFast : c.key;
     const model = (prefix && c.modelFast) ? c.modelFast : c.model;
-    const messages = [{ role: 'system', content: c.system }].concat(
+    let sys = c.system;
+    if (o.haContext) sys += '\n\nLive Home Assistant entities — use these exact names as "target":\n' + o.haContext;
+    if (o.note) sys += '\n\n' + o.note;
+    const messages = [{ role: 'system', content: sys }].concat(
       (history || []).slice(-12).map(h => ({ role: h.role, content: h.text }))
     );
     return {
@@ -967,6 +981,6 @@
   return {
     WAKE_RE, isWakeToken, deaccent, splitWake, parseRelative, parseRelativeGr, parseClock, parseWhen, parseWhenGr, parseGreek,
     parseIntent, confirmText, friendlyDuration, friendlyWhen,
-    DEFAULT_CONFIG, buildRequest, parseReply, splitAction, normalizeAction, askWhenText, spokenError
+    DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError
   };
 }));

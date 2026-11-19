@@ -171,6 +171,38 @@ ok('confirm torch', B.confirmText({ type: 'torch', on: true }) === 'Flashlight o
   eq('no fast key url still prefixed', noFastKey.url, 'http://hermes.test:8642/p/loona-fast/v1/chat/completions');
 }
 
+/* ── buildRequest: HA entity + note injection ───────────────────── */
+const plainReq = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }]);
+const sysHac = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { haContext: 'Φως Κουζίνας (light) = on\nΧαλάκι (switch) = off' });
+const hacSys = JSON.parse(sysHac.body).messages[0].content;
+eq('no opts → system untouched', JSON.parse(plainReq.body).messages[0].content, B.DEFAULT_CONFIG.system);
+ok('haContext appended', hacSys.indexOf('Live Home Assistant entities') > -1 &&
+   hacSys.indexOf('Φως Κουζίνας (light) = on') > -1);
+ok('haContext after default system', hacSys.indexOf('Φως Κουζίνας') > hacSys.indexOf('You are Loona'));
+const sysNote = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { note: 'Your last action failed: no light matched "kouzina".' });
+ok('note appended', JSON.parse(sysNote.body).messages[0].content.indexOf('no light matched') > -1);
+const sysBoth = B.buildRequest({ url: 'http://h:8642/', pathPrefix: '' }, [{ role: 'user', text: 'hi' }],
+  { haContext: 'A = on', note: 'N1' });
+const bothSys = JSON.parse(sysBoth.body).messages[0].content;
+ok('haContext before note', bothSys.indexOf('A = on') < bothSys.indexOf('N1'));
+eq('url untouched by opts', sysHac.url, 'http://h:8642/v1/chat/completions');
+
+/* haPrompt formatting */
+eq('haPrompt formats', B.haPrompt([
+  { name: 'Φως Κουζίνας', domain: 'light', state: 'on' },
+  { name: 'Thermostat', domain: 'climate', state: '21.5' },
+]), 'Φως Κουζίνας (light) = on\nThermostat (climate) = 21.5');
+eq('haPrompt drops noise domains', B.haPrompt([
+  { name: 'Phone tracker', domain: 'device_tracker', state: 'home' },
+  { name: 'Unlock routine', domain: 'automation', state: 'on' },
+  { name: 'Πρίζα', domain: 'switch', state: 'off' },
+]), 'Πρίζα (switch) = off');
+eq('haPrompt null safe', B.haPrompt(null), '');
+ok('haPrompt caps at 100', B.haPrompt(Array.from({ length: 150 }, (_, i) =>
+  ({ name: 'N' + i, domain: 'light', state: 'on' }))).split('\n').length === 100);
+
 /* ── regression: local intents still route locally (no Hermes) ─────── */
 {
   // harmless commands execute locally, Hermes not involved
