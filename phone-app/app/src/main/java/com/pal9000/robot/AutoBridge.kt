@@ -9,9 +9,13 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.AccessibilityService
 import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ExecutorService
 import kotlin.jvm.Volatile
 
-class AutomationBridge(private val ctx: Context) {
+class AutoBridge(private val host: BridgeHost) {
+    private val ctx: Context get() = host.hostCtx
 
     companion object { private const val TAG = "PAL9000" }
 
@@ -468,6 +472,108 @@ class AutomationBridge(private val ctx: Context) {
         }
         return mapOf("ok" to true, "results" to results)
     }
+
+    private val io: ExecutorService get() = host.io
+    private fun resolve(requestId: String, ok: Boolean, json: String) = host.resolve(requestId, ok, json)
+    private fun err(msg: String): String = host.err(msg)
+    private fun event(name: String, json: JSONObject) = host.emitEvent(name, json)
+
+
+    private fun mapToJsonObject(m: Map<String, Any?>): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in m) {
+            when (v) {
+                is JSONObject -> o.put(k, v)
+                is JSONArray -> o.put(k, v)
+                is Map<*, *> -> o.put(k, mapToJsonObject(v as Map<String, Any?>))
+                is List<*> -> {
+                    val arr = JSONArray()
+                    v.forEach { arr.put(it?.toString() ?: "") }
+                    o.put(k, arr)
+                }
+                is Number, is Boolean, is String -> o.put(k, v)
+                else -> o.put(k, v?.toString() ?: "")
+            }
+        }
+        return o
+    }
+
+    fun automation(requestId: String, p: JSONObject) { io.execute { automationBlocking(requestId, p) } }
+    fun automationBlocking(requestId: String, p: JSONObject) {
+        // The panel sends {method, payload:{...}} (nested), but the methods below
+        // read query/target/text from the top-level object. Without this every call
+        // got an empty payload and resolveApp("") matched the first app in the launcher
+        // list, so "open youtube" always opened Gallery. Read from the nested payload,
+        // falling back to the outer object for flat {method, query} calls.
+        val p = p.optJSONObject("payload") ?: p
+        val method = p.optString("method", "")
+        val result = try {
+            when (method) {
+                "listApps" -> {
+                    val apps = this.listApps()
+                    val arr = JSONArray()
+                    apps.forEach { arr.put(JSONObject(it)) }
+                    JSONObject().put("ok", true).put("apps", arr)
+                }
+                "launchApp" -> {
+                    val pkg = p.optString("query", "")
+                    val r: Map<String, Any?> = this.launchApp(pkg)
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
+                }
+                "snapshot" -> {
+                    val r: Map<String, Any?> = this.snapshot()
+                    val arr = JSONArray()
+                    (r["elements"] as? List<Map<String, Any?>> ?: emptyList()).forEach { arr.put(mapToJsonObject(it)) }
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject().put("elements", arr).put("topPackage", r["topPackage"]))
+                }
+                "tapLabel" -> {
+                    val label = p.optString("target", "")
+                    val r: Map<String, Any?> = this.tapLabel(label)
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
+                }
+                "scroll" -> {
+                    val label = p.optString("target", "")
+                    val down = p.optString("text", "") == "down"
+                    val r: Map<String, Any?> = this.scroll(label, down)
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
+                }
+                "typeText" -> {
+                    val label = p.optString("target", "")
+                    val text = p.optString("text", "")
+                    val r: Map<String, Any?> = this.typeText(label, text)
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
+                }
+                "pressBack" -> {
+                    val r: Map<String, Any?> = this.pressBack()
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
+                }
+                "runTask" -> {
+                    val taskId = p.optString("taskId", "task-" + System.currentTimeMillis())
+                    val arr = p.optJSONArray("steps")
+                    val steps = if (arr != null) {
+                        (0 until arr.length()).map { i ->
+                            val o = arr.optJSONObject(i) ?: JSONObject()
+                            mapOf(
+                                "action" to o.optString("action", ""),
+                                "target" to o.opt("target")?.toString(),
+                                "text" to o.opt("text")?.toString()
+                            )
+                        }
+                    } else emptyList<Map<String, String?>>()
+                    val r: Map<String, Any?> = this.runTask(taskId, steps)
+                    val results = (r["results"] as? List<Map<String, Any?>> ?: emptyList())
+                    val resultsArr = JSONArray()
+                    results.forEach { resultsArr.put(mapToJsonObject(it)) }
+                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject().put("stoppedAt", r["stoppedAt"]).put("results", resultsArr))
+                }
+                else -> JSONObject().put("ok", false).put("error", "unknown automation method: $method")
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "automation failed: ${e.message}")
+        }
+        resolve(requestId, result.optBoolean("ok", false), result.toString())
+    }
+
 }
 
 /** Scroll direction for the `scroll` step: only the literal text "down" scrolls down; "up"/null scroll up. */

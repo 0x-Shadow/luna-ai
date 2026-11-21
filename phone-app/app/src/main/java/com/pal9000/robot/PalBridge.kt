@@ -70,10 +70,22 @@ internal val seq = AtomicInteger(0)
 class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : BridgeHost {
     override val hostCtx: Context get() = ctx
     private val haBridge = HaBridge(this)
-    private val scheduleBridge = ScheduleBridge(this)
+    override val scheduleBridge: ScheduleBridge = ScheduleBridge(this)
 
     companion object {
         private const val TAG = "PAL9000"
+
+        /** The frozen set of method names that reach the JS bridge via `call`.
+         *  Asserted by DispatchRoutesTest; routes below must cover exactly this set. */
+        internal val ROUTED_METHODS: Set<String> = setOf(
+            "apps", "appsWithAccess", "automation", "battery", "brightness", "callLog",
+            "cancel", "clearDiag", "clipboard", "command", "diag", "dial", "display", "eval",
+            "foreground", "ha", "http", "listen", "media", "navigate", "notify", "openApp",
+            "openSetup", "panel", "reminder", "alarm", "timer", "search", "setAppAccess",
+            "settings", "setup", "speak", "status", "sttState", "stopListen", "stopSpeak",
+            "stream", "torch", "transcribe", "url", "vibrate", "volume", "voice", "voices",
+            "youtube", "spotify"
+        )
 
         /** Home Assistant domains voice/panel commands may call. Deliberately
          *  excludes homeassistant (restart), shell_command, python_script,
@@ -115,134 +127,79 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
 
     /** Media session bridge — Spotify, YouTube Music, or any active session;
      * falls back to media key events when no session is available. */
-    private val mediaSessionBridge = MediaSessionBridge(ctx)
+    override val mediaSessionBridge: MediaSessionBridge = MediaSessionBridge(ctx)
 
     /** App-control automation layer: launch, tap, type, scroll, multi-step tasks. */
-    private val automationBridge = AutomationBridge(ctx)
+    private val mediaBridge = MediaBridge(this)
+    private val notifyBridge = NotifyBridge(this)
+    private val deviceBridge = DeviceBridge(this)
+    override val autoBridge: AutoBridge = AutoBridge(this)
 
     // ── app access control (user-picked allow list for app control) ──
-    private fun appAccessPrefs() = ctx.getSharedPreferences("pal_app_access", Context.MODE_PRIVATE)
-    private fun appAccessEnabled(pkg: String): Boolean =
-        appAccessPrefs().getBoolean(pkg, true)   // default: enabled
     fun setAppAccessEnabled(pkg: String, enabled: Boolean) {
-        appAccessPrefs().edit().putBoolean(pkg, enabled).apply()
+        deviceBridge.setAppAccessEnabled(pkg, enabled)
     }
 
-    /** All launcher apps with their access status. */
-    fun appsWithAccessJson(): String {
-        val pm = ctx.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val acts = pm.queryIntentActivities(intent, 0)
-        val arr = JSONArray()
-        acts.sortedBy { it.loadLabel(pm).toString().lowercase() }.forEach { ai ->
-            val pkg = ai.activityInfo.packageName
-            arr.put(JSONObject()
-                .put("label", ai.loadLabel(pm).toString())
-                .put("pkg", pkg)
-                .put("enabled", appAccessEnabled(pkg)))
-        }
-        return JSONObject().put("apps", arr).toString()
-    }
+    /** All launcher apps with their access status (delegates to DeviceBridge). */
+    fun appsWithAccessJson(): String = deviceBridge.appsWithAccessJson()
 
     /* ═══════════ entry point from JS ═══════════ */
+
+ private val routes: Map<String, (String, JSONObject) -> Unit> = mapOf(
+        "http" to { id, p -> http(id, p) },
+        "stream" to { id, p -> stream(id, p) },
+        "listen" to { id, p -> listen(id, p) },
+        "stopListen" to { id, p -> stopListen(); resolve(id, true, "{}") },
+        "speak" to { id, p -> speak(id, p) },
+        "voice" to { id, p -> voice(id, p) },
+        "voices" to { id, p -> voices(id, p) },
+        "transcribe" to { id, p -> transcribe(id, p) },
+        "display" to { id, p -> display(id, p) },
+        "panel" to { id, p -> resolve(id, true, JSONObject().put("url", panelUrl).put("running", panelUrl.isNotBlank()).toString()) },
+        "eval" to { id, p -> val r = evalInPage(p.optString("js", "")); resolve(id, r != null, JSONObject().put("result", r ?: "").toString()) },
+        "stopSpeak" to { id, p -> stopSpeak(); resolve(id, true, "{}") },
+        "sttState" to { id, p -> resolve(id, true, JSONObject().put("mode", listenMode).put("recognizer", speech != null).put("callbacksAgo", System.currentTimeMillis() - lastCallbackAt).put("media", externalMediaPlaying()).put("micBusy", looksMicStarved()).put("turn", capturing).toString()) },
+        "reminder" to { id, p -> scheduleBridge.schedule(id, "reminder", p) },
+        "alarm" to { id, p -> scheduleBridge.schedule(id, "alarm", p) },
+        "timer" to { id, p -> scheduleBridge.schedule(id, "timer", p) },
+        "cancel" to { id, p -> scheduleBridge.cancel(id, p) },
+        "torch" to { id, p -> deviceBridge.torch(id, p) },
+        "brightness" to { id, p -> deviceBridge.brightness(id, p) },
+        "volume" to { id, p -> deviceBridge.volume(id, p) },
+        "apps" to { id, p -> resolve(id, true, deviceBridge.appsWithAccessJson()) },
+        "appsWithAccess" to { id, p -> resolve(id, true, deviceBridge.appsWithAccessJson()) },
+        "setAppAccess" to { id, p -> val pkg = p.optString("pkg", ""); val enabled = p.optBoolean("enabled", true); deviceBridge.setAppAccessEnabled(pkg, enabled); resolve(id, true, JSONObject().put("ok", true).put("pkg", pkg).put("enabled", enabled).toString()) },
+        "openApp" to { id, p -> deviceBridge.openApp(id, p) },
+        "settings" to { id, p -> deviceBridge.openSettings(id, p) },
+        "dial" to { id, p -> deviceBridge.dial(id, p) },
+        "url" to { id, p -> deviceBridge.openUrl(id, p) },
+        "search" to { id, p -> deviceBridge.search(id, p) },
+        "youtube" to { id, p -> mediaBridge.youtube(id, p) },
+        "spotify" to { id, p -> mediaBridge.spotify(id, p) },
+        "navigate" to { id, p -> deviceBridge.navigate(id, p) },
+        "media" to { id, p -> mediaBridge.media(id, p) },
+        "ha" to { id, p -> haBridge.ha(id, p) },
+        "automation" to { id, p -> autoBridge.automation(id, p) },
+        "notify" to { id, p -> notifyBridge.notify(id, p) },
+        "callLog" to { id, p -> deviceBridge.callLogJson() },
+        "status" to { id, p -> deviceBridge.statusJson() },
+        "setup" to { id, p -> deviceBridge.setupJson() },
+        "diag" to { id, p -> resolve(id, true, JSONObject().put("lines", JSONArray(Diag.dump())).toString()) },
+        "clearDiag" to { id, p -> Diag.clear(); resolve(id, true, "{}") },
+        "clipboard" to { id, p -> try { val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("Loona diagnostics", p.optString("text", ""))); resolve(id, true, "{}") } catch (e: Exception) { resolve(id, false, err(e.message ?: "clipboard failed")) } },
+        "openSetup" to { id, p -> deviceBridge.openSetupSettings(id) },
+        "foreground" to { id, p -> try { val i = Intent(ctx, com.pal9000.robot.MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP) }; ctx.startActivity(i); resolve(id, true, "{}") } catch (e: Exception) { resolve(id, false, err(e.message ?: "foreground failed")) } },
+        "command" to { id, p -> val text = p.optString("text", "").trim(); if (text.isBlank()) resolve(id, false, err("empty command")) else { evalInPage("(function(){try{handleUtterance(${JSONObject.quote(text)});return 'ok';}catch(e){return 'err: '+e}})()"); resolve(id, true, JSONObject().put("dispatched", text).toString()) } },
+        "battery" to { id, p -> resolve(id, true, batteryJson()) },
+        "vibrate" to { id, p -> deviceBridge.vibrate(p.optLong("ms", 60)); resolve(id, true, "{}") },
+    )
 
     @JavascriptInterface
     fun call(requestId: String, method: String, payloadJson: String) {
         try {
             val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
-            when (method) {
-                "http" -> http(requestId, payload)
-                "stream" -> stream(requestId, payload)
-                "listen" -> listen(requestId, payload)
-                "stopListen" -> { stopListen(); resolve(requestId, true, "{}") }
-                "speak" -> speak(requestId, payload)
-                "voice" -> voice(requestId, payload)
-                "voices" -> voices(requestId, payload)
-                "transcribe" -> transcribe(requestId, payload)
-                "display" -> display(requestId, payload)
-                "panel" -> resolve(requestId, true, JSONObject()
-                    .put("url", panelUrl).put("running", panelUrl.isNotBlank()).toString())
-                "eval" -> {
-                    val r = evalInPage(payload.optString("js", ""))
-                    resolve(requestId, r != null, JSONObject().put("result", r ?: "").toString())
-                }
-                "stopSpeak" -> { stopSpeak(); resolve(requestId, true, "{}") }
-                // Honest view of the wake loop, for the page's heartbeat: the
-                // JS can think the loop is armed while the native session is
-                // dead (turn torn down, recognizer wedged). Without this the
-                // wake word works once and then goes quiet.
-                "sttState" -> resolve(requestId, true, JSONObject()
-                    .put("mode", listenMode)
-                    .put("recognizer", speech != null)
-                    .put("callbacksAgo", System.currentTimeMillis() - lastCallbackAt)
-                    .put("media", externalMediaPlaying())
-                    .put("micBusy", looksMicStarved())
-                    .put("turn", capturing)
-                    .toString())
-                "reminder", "alarm", "timer" -> scheduleBridge.schedule(requestId, method, payload)
-                "cancel" -> scheduleBridge.cancel(requestId, payload)
-                "torch" -> torch(requestId, payload)
-                "brightness" -> brightness(requestId, payload)
-                "volume" -> volume(requestId, payload)
-                "apps" -> resolve(requestId, true, appsWithAccessJson())
-                "appsWithAccess" -> resolve(requestId, true, appsWithAccessJson())
-                "setAppAccess" -> {
-                    val pkg = payload.optString("pkg", "")
-                    val enabled = payload.optBoolean("enabled", true)
-                    setAppAccessEnabled(pkg, enabled)
-                    resolve(requestId, true, JSONObject().put("ok", true).put("pkg", pkg).put("enabled", enabled).toString())
-                }
-                "openApp" -> openApp(requestId, payload)
-                "settings" -> openSettings(requestId, payload)
-                "dial" -> dial(requestId, payload)
-                "url" -> openUrl(requestId, payload)
-                "search" -> search(requestId, payload)
-                "youtube" -> youtube(requestId, payload)
-                "spotify" -> spotify(requestId, payload)
-                "navigate" -> navigate(requestId, payload)
-                "media" -> media(requestId, payload)
-                "ha" -> haBridge.ha(requestId, payload)
-                "automation" -> automation(requestId, payload)
-                "notify" -> notify(requestId, payload)
-                "callLog" -> resolve(requestId, true, callLogJson())
-                "status" -> resolve(requestId, true, statusJson())
-                "setup" -> resolve(requestId, true, setupJson())
-                "diag" -> resolve(requestId, true, JSONObject()
-                    .put("lines", JSONArray(Diag.dump())).toString())
-                "clearDiag" -> { Diag.clear(); resolve(requestId, true, "{}") }
-                "clipboard" -> {
-                    try {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Loona diagnostics", payload.optString("text", "")))
-                        resolve(requestId, true, "{}")
-                    } catch (e: Exception) { resolve(requestId, false, err(e.message ?: "clipboard failed")) }
-                }
-                "openSetup" -> openSetupSettings(requestId)
-                "foreground" -> {
-                    try {
-                        val i = Intent(ctx, com.pal9000.robot.MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        }
-                        ctx.startActivity(i)
-                        resolve(requestId, true, "{}")
-                    } catch (e: Exception) {
-                        resolve(requestId, false, err(e.message ?: "foreground failed"))
-                    }
-                }
-                "command" -> {
-                    val text = payload.optString("text", "").trim()
-                    if (text.isBlank()) resolve(requestId, false, err("empty command"))
-                    else {
-                        // Dispatch to the page's intent pipeline (Greek/English).
-                        // Fire-and-forget: handleUtterance drives TTS + actions.
-                        evalInPage("(function(){try{handleUtterance(${JSONObject.quote(text)});return 'ok';}catch(e){return 'err: '+e}})()")
-                        resolve(requestId, true, JSONObject().put("dispatched", text).toString())
-                    }
-                }
-                "battery" -> resolve(requestId, true, batteryJson())
-                "vibrate" -> { vibrate(payload.optLong("ms", 60)); resolve(requestId, true, "{}") }
-                else -> resolve(requestId, false, err("unknown method $method"))
-            }
+            routes[method]?.invoke(requestId, payload)
+                ?: resolve(requestId, false, err("unknown method $method"))
         } catch (e: Exception) {
             Log.e(TAG, "[Bridge] $method failed: $e")
             resolve(requestId, false, err(e.message ?: "exception"))
@@ -294,7 +251,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         return result
     }
 
-    fun statusSnapshot(): String = statusJson()
+    fun statusSnapshot(): String = deviceBridge.statusJson()
     fun batterySnapshot(): String = batteryJson()
 
     /** Start the TTS engine early so the first spoken answer isn't late. */
@@ -1067,7 +1024,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     // so music stopped over and over — the "it plays and then randomly stops"
     // bug. While media is playing the loop is parked instead; it re-arms by
     // itself as soon as the music stops.
-    private var musicBeforeLoop = false
+    override var musicBeforeLoop = false
 
     private fun mediaPlaying(): Boolean = try {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -1162,7 +1119,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
      * the recognizer for a real command. */
     private var gateBypass = false
 
-    private val hotword: HotwordEngine by lazy {
+    override val hotword: HotwordEngine by lazy {
         HotwordEngine(ctx) { onHotwordDetected() }
     }
 
@@ -1669,7 +1626,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         // The TTS engine takes exclusive audio focus, so every reply paused
         // whatever was playing ("playing music" went silent the moment she
         // confirmed it). Remember the state and resume when the talking ends.
-        if (!mediaWasPlaying) mediaWasPlaying = musicActive()
+        if (!mediaWasPlaying) mediaWasPlaying = mediaBridge.musicActive()
         if (p.has("rate")) speechRate = p.optDouble("rate", speechRate.toDouble()).toFloat().coerceIn(0.5f, 2.0f)
         if (p.has("pitch")) speechPitch = p.optDouble("pitch", speechPitch.toDouble()).toFloat().coerceIn(0.5f, 2.0f)
         val queue = p.optString("queue", "flush") == "add"
@@ -1680,18 +1637,18 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     var speechPitch = 1.0f
 
     /** Media was playing when speech started — resume it afterwards. */
-    @Volatile private var mediaWasPlaying = false
+    @Volatile override var mediaWasPlaying = false
 
     private fun resumeMediaIfNeeded() {
         if (!mediaWasPlaying) return
         mediaWasPlaying = false
         io.execute {
             Thread.sleep(500)
-            if (musicActive()) return@execute
+            if (mediaBridge.musicActive()) return@execute
             mediaSessionBridge.play()
             Thread.sleep(700)
-            if (!musicActive()) automationBridge.pressPlay()
-            Log.d(TAG, "[TTS] resumed media after speech (playing=${musicActive()})")
+            if (!mediaBridge.musicActive()) autoBridge.pressPlay()
+            Log.d(TAG, "[TTS] resumed media after speech (playing=${mediaBridge.musicActive()})")
         }
     }
 
@@ -1907,539 +1864,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
 
     /* ═══════════ device controls ═══════════ */
 
-    private fun torch(requestId: String, p: JSONObject) {
-        try {
-            val on = p.optBoolean("on", true)
-            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
-            val cameraId = cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return resolve(requestId, false, err("no camera with flash"))
-            cm.setTorchMode(cameraId, on)
-            Log.d(TAG, "[Torch] $on")
-            resolve(requestId, true, JSONObject().put("on", on).toString())
-        } catch (e: Exception) {
-            resolve(requestId, false, err(e.message ?: "torch failed"))
-        }
-    }
 
-    private fun brightness(requestId: String, p: JSONObject) {
-        try {
-            if (!Settings.System.canWrite(ctx)) {
-                // Bounce straight to the permission screen instead of failing
-                // with an error the person can't act on.
-                try {
-                    ctx.startActivity(
-                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.packageName))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (e: Exception) { Log.w(TAG, "[Brightness] cannot open settings: $e") }
-                return resolve(requestId, false, JSONObject()
-                    .put("error", "allow 'Modify system settings' for PAL9000, then ask again").toString())
-            }
-            val cur = Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-            val value = when {
-                p.has("value") -> (p.optDouble("value", 0.5) * 255).toInt()
-                p.optString("op") == "up" -> cur + 40
-                p.optString("op") == "down" -> cur - 40
-                else -> cur
-            }.coerceIn(10, 255)
-            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
-            Log.d(TAG, "[Brightness] $value")
-            resolve(requestId, true, JSONObject().put("value", value).toString())
-        } catch (e: Exception) {
-            resolve(requestId, false, err(e.message ?: "brightness failed"))
-        }
-    }
-
-    private fun volume(requestId: String, p: JSONObject) {
-        try {
-            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val stream = when (p.optString("stream", "media")) {
-                "alarm" -> AudioManager.STREAM_ALARM
-                "ring" -> AudioManager.STREAM_RING
-                else -> AudioManager.STREAM_MUSIC
-            }
-            val max = am.getStreamMaxVolume(stream)
-            val op = p.optString("op")
-            val level = when {
-                p.has("value") -> (p.optDouble("value", 0.5) * max).toInt()
-                op == "up" -> am.getStreamVolume(stream) + 1
-                op == "down" -> am.getStreamVolume(stream) - 1
-                op == "mute" -> 0
-                else -> am.getStreamVolume(stream)
-            }.coerceIn(0, max)
-            am.setStreamVolume(stream, level, 0)
-            Log.d(TAG, "[Volume] stream=$stream level=$level/$max")
-            resolve(requestId, true, JSONObject().put("level", level).put("max", max).toString())
-        } catch (e: Exception) {
-            resolve(requestId, false, err(e.message ?: "volume failed"))
-        }
-    }
-
-    private fun appsJson(): String {
-        val pm = ctx.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val acts = pm.queryIntentActivities(intent, 0)
-        val arr = JSONArray()
-        acts.sortedBy { it.loadLabel(pm).toString().lowercase() }.forEach { ai ->
-            arr.put(JSONObject()
-                .put("label", ai.loadLabel(pm).toString())
-                .put("pkg", ai.activityInfo.packageName))
-        }
-        return JSONObject().put("apps", arr).toString()
-    }
-
-    private fun openApp(requestId: String, p: JSONObject) {
-        val q = p.optString("query", "").lowercase().trim()
-        // Greek recognizers transliterate app names ("σποτιφάι", "γιουτούμπ") —
-        // map the common ones back to the launcher label instead of failing.
-        val raw = when {
-            q.contains("σποτιφ") -> "spotify"
-            q.contains("γιουτιουμπ") || q.contains("γιουτιούμπ") || q.contains("γιου τιουμπ") -> "youtube"
-            q.contains("ινσταγκραμ") -> "instagram"
-            else -> q
-        }
-        val pm = ctx.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val acts = pm.queryIntentActivities(intent, 0)
-        val labels = acts.map { it to it.loadLabel(pm).toString().lowercase() }
-        // Spoken names are shorter than the launcher labels: "yt" means YouTube,
-        // not "YT Music", and "youtube music" is that app spelled out.
-        val queries = when {
-            raw.isEmpty() -> listOf(raw)
-            raw == "yt" || raw == "youtube" || raw == "you tube" || raw == "tube" -> listOf("youtube")
-            raw.replace(" ", "") == "ytmusic" || raw == "youtube music" || raw == "yt music" ->
-                listOf("yt music", "youtube music")
-            raw == "insta" -> listOf("instagram")
-            raw == "google" -> listOf("google")
-            else -> listOf(raw)
-        }
-        var match: android.content.pm.ResolveInfo? = null
-        for (q in queries) {
-            match = labels.firstOrNull { it.second == q }?.first
-                ?: labels.firstOrNull { it.second.startsWith(q) }?.first
-                ?: labels.firstOrNull { it.second.contains(q) }?.first
-                ?: labels.firstOrNull { it.second.split(Regex("[\\s\\-_.]+")).any { w -> w == q } }?.first
-                ?: labels.firstOrNull { q.split(Regex("\\s+")).all { w -> it.second.contains(w) } }?.first
-            if (match != null) break
-        }
-        if (match == null) {
-            resolve(requestId, false, JSONObject().put("error", "no app matches '$raw'").toString())
-            return
-        }
-        val pkg = match.activityInfo.packageName
-        if (!appAccessEnabled(pkg)) {
-            resolve(requestId, false, JSONObject()
-                .put("error", "app access disabled: ${match.loadLabel(pm)}")
-                .put("pkg", pkg).toString())
-            return
-        }
-        val launch = pm.getLaunchIntentForPackage(pkg)
-        if (launch == null) { resolve(requestId, false, err("cannot launch")); return }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        ctx.startActivity(launch)
-        Log.d(TAG, "[App] opened ${match.loadLabel(pm)} ($pkg)")
-        resolve(requestId, true, JSONObject().put("label", match.loadLabel(pm).toString()).put("pkg", pkg).toString())
-    }
-
-    /* ── intents: calls, links, search, navigation, media keys ── */
-
-    private fun launch(requestId: String, intent: Intent, label: String) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            ctx.startActivity(intent)
-            Log.d(TAG, "[Intent] $label")
-            resolve(requestId, true, JSONObject().put("launched", label).toString())
-        } catch (e: Exception) {
-            Log.e(TAG, "[Intent] $label failed: $e")
-            resolve(requestId, false, err("nothing can open $label"))
-        }
-    }
-
-    private fun dial(requestId: String, p: JSONObject) {
-        val number = p.optString("number", "").trim()
-        val digits = number.filter { it.isDigit() || it == '+' }
-        if (digits.length >= 3) {
-            launch(requestId, Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(digits))), "dial $digits")
-        } else {
-            // "call mom" — open the dialer/contacts and let the tap finish it
-            launch(requestId, Intent(Intent.ACTION_DIAL), "dialer")
-        }
-    }
-
-    private fun openUrl(requestId: String, p: JSONObject) {
-        val url = p.optString("url", "").trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            resolve(requestId, false, err("not a web url")); return
-        }
-        launch(requestId, Intent(Intent.ACTION_VIEW, Uri.parse(url)), url)
-    }
-
-    private fun search(requestId: String, p: JSONObject) {
-        val q = p.optString("query", "").trim()
-        if (q.isEmpty()) { resolve(requestId, false, err("nothing to search")); return }
-        launch(requestId,
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))),
-            "search $q")
-    }
-
-    private fun youtube(requestId: String, p: JSONObject) {
-        val q = p.optString("query", "").trim()
-        // A query means "play it", not "show me a list". The old behaviour
-        // opened the results page and stopped, which is why "play X" looked
-        // like she had only searched. `play:false` keeps search-only.
-        val play = p.optBoolean("play", q.isNotEmpty())
-        // The vnd.youtube results deep link opens the real results list; the
-        // https URL sometimes lands on the search suggestion overlay, which is
-        // what left her "stuck on the search tab".
-        val uri = if (q.isEmpty())
-            Uri.parse("https://www.youtube.com")
-        else
-            Uri.parse("vnd.youtube://results?search_query=" + Uri.encode(q))
-        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            ctx.startActivity(intent)
-            Log.d(TAG, "[Intent] youtube $q")
-        } catch (e: Exception) {
-            resolve(requestId, false, err("nothing can open YouTube"))
-            return
-        }
-        if (!play || q.isEmpty()) {
-            resolve(requestId, true, JSONObject().put("launched", "youtube $q").toString())
-            return
-        }
-        // Results render asynchronously: wait, then tap the first matching
-        // result (scrolling if the list needs it). Resolve only once the tap
-        // happened, so the reply can say honestly whether it started playing.
-        io.execute {
-            var r: Map<String, Any?> = emptyMap()
-            for (i in 0 until 3) {
-                Thread.sleep(if (i == 0) 2800L else 2000L)
-                r = automationBridge.tapSearchResult(q)
-                if (r["ok"] == true) break
-            }
-            var ok = r["ok"] == true
-            // A tap that lands on the search box reports success but nothing
-            // starts. Only claim playback when audio is really running.
-            if (ok) {
-                Thread.sleep(1200)
-                if (!musicActive()) {
-                    val retry = automationBridge.tapSearchResult(q)
-                    if (retry["ok"] == true) Thread.sleep(1500)
-                    r = retry
-                }
-                ok = musicActive()
-            }
-            if (ok) mediaWasPlaying = true
-            Log.d(TAG, "[YouTube] autoplay '$q' → playing=$ok ${r["evidence"] ?: r["error"]}")
-            Diag.add("YouTube '$q' → ${r["evidence"] ?: r["error"]}")
-            resolve(requestId, true, JSONObject()
-                .put("query", q)
-                .put("playing", ok)
-                .put("evidence", r["evidence"] ?: r["error"] ?: "")
-                .toString())
-        }
-    }
-
-    /**
-     * "play despacito on spotify" — open Spotify's own search (deep link) and
-     * tap the first matching row, which starts playback. Media keys alone
-     * cannot choose a song, and sending the query to YouTube opened the wrong
-     * app entirely.
-     */
-    private fun spotify(requestId: String, p: JSONObject) {
-        val q = p.optString("query", "").trim()
-        val pkg = "com.spotify.music"
-        val intent = if (q.isEmpty())
-            ctx.packageManager.getLaunchIntentForPackage(pkg)
-        else
-            Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q))).setPackage(pkg)
-        if (intent == null) {
-            resolve(requestId, false, JSONObject().put("error", "spotify is not installed").toString())
-            return
-        }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            ctx.startActivity(intent)
-        } catch (e: Exception) {
-            resolve(requestId, false, err("spotify launch failed: ${e.message}"))
-            return
-        }
-        if (q.isEmpty()) {
-            resolve(requestId, true, JSONObject().put("launched", "Spotify").toString())
-            return
-        }
-        Log.d(TAG, "[Spotify] search '$q'")
-        io.execute {
-            var r: Map<String, Any?> = emptyMap()
-            for (i in 0 until 3) {
-                // Spotify paints the search page before the result rows.
-                Thread.sleep(if (i == 0) 5500L else 2500L)
-                r = automationBridge.tapSearchResult(q, "spotify")
-                if (r["ok"] == true) break
-            }
-            var ok = r["ok"] == true
-            if (ok) mediaWasPlaying = true
-            // Opening a result can load the track without starting it; make
-            // sure audio is actually running before we claim it is playing.
-            if (ok) {
-                Thread.sleep(1500)
-                if (!musicActive()) {
-                    mediaSessionBridge.play()
-                    Thread.sleep(600)
-                }
-                if (!musicActive()) {
-                    automationBridge.pressPlay()
-                    Thread.sleep(800)
-                }
-                ok = musicActive()
-            }
-            Log.d(TAG, "[Spotify] play '$q' → playing=$ok ${r["evidence"] ?: r["error"]}")
-            Diag.add("Spotify '$q' → ${r["evidence"] ?: r["error"]}")
-            resolve(requestId, ok, JSONObject()
-                .put("query", q)
-                .put("playing", ok)
-                .put("evidence", r["evidence"] ?: r["error"] ?: "")
-                .toString())
-        }
-    }
-
-    private fun navigate(requestId: String, p: JSONObject) {
-        val to = p.optString("query", "").trim()
-        if (to.isEmpty()) { resolve(requestId, false, err("nowhere to go")); return }
-        // Prefer turn-by-turn Maps, fall back to a plain geo: intent
-        val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(to)))
-            .setPackage("com.google.android.apps.maps")
-        nav.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            ctx.startActivity(nav)
-            resolve(requestId, true, JSONObject().put("launched", "navigate to $to").toString())
-        } catch (e: Exception) {
-            launch(requestId, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(to))), "navigate $to")
-        }
-    }
-
-    /** Is audio actually coming out of the music stream right now? */
-    private fun musicActive(): Boolean = try {
-        (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).isMusicActive
-    } catch (e: Exception) {
-        false
-    }
-
-    private fun media(requestId: String, p: JSONObject) {
-        val op = p.optString("op", "play")
-        // "Pause the music" must stay paused when she finishes the reply —
-        // don't let the after-speech resume undo the user's own command. The
-        // parked wake loop has to forget it too, or the next listen cycle
-        // presses Play again a second later.
-        if (op == "pause" || op == "stop") {
-            mediaWasPlaying = false
-            musicBeforeLoop = false
-        }
-        val result = try {
-            when (op) {
-                "play" -> mediaSessionBridge.play()
-                "pause" -> mediaSessionBridge.pause()
-                "next" -> mediaSessionBridge.nextTrack()
-                "prev", "previous" -> mediaSessionBridge.previousTrack()
-                "stop" -> mediaSessionBridge.stop()
-                else -> mediaSessionBridge.play()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "[Media] session command $op failed: ${e.message}")
-            false
-        }
-        // A cold-opened player accepts the key but stays paused. Verify and, if
-        // it is still silent, press its own Play control.
-        if (result && (op == "play" || op == "toggle")) {
-            Thread.sleep(600)
-            if (!musicActive()) {
-                val tap = automationBridge.pressPlay()
-                Log.d(TAG, "[Media] key ignored, tapped Play → $tap")
-                Thread.sleep(600)
-            }
-        }
-        if (result) {
-            if (op == "play" || op == "toggle") mediaWasPlaying = true
-            Log.d(TAG, "[Media] $op via session")
-            resolve(requestId, true, JSONObject().put("op", op).put("session", true).toString())
-        } else {
-            // Fall back to media key events (same behaviour as before sessions existed).
-            val key = when (op) {
-                "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
-                "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
-                "toggle" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
-                "prev", "previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                "stop" -> android.view.KeyEvent.KEYCODE_MEDIA_STOP
-                else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-            }
-            try {
-                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
-                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
-                Log.d(TAG, "[Media] $op via key-event fallback")
-                resolve(requestId, true, JSONObject().put("op", op).put("session", false).toString())
-            } catch (e: Exception) {
-                resolve(requestId, false, err(e.message ?: "media key failed"))
-            }
-        }
-    }
-
-
-    /** App-control automation entry point: {method, payload} with methods
-     * listApps, launchApp, snapshot, tapLabel, scroll, typeText, pressBack,
-     * runTask, cancelTask. */
-    private fun automation(requestId: String, p: JSONObject) {
-        // Automation steps sleep hundreds of ms each; running them on the
-        // WebView's single @JavascriptInterface thread blocked EVERY bridge
-        // call (listen/speak/http) for seconds right after a wake.
-        io.execute { automationBlocking(requestId, p) }
-    }
-
-    private fun automationBlocking(requestId: String, p: JSONObject) {
-        // The panel sends {method, payload:{...}} (nested), but the methods below
-        // read query/target/text from the top-level object. Without this every call
-        // got an empty payload and resolveApp("") matched the first app in the launcher
-        // list, so "open youtube" always opened Gallery. Read from the nested payload,
-        // falling back to the outer object for flat {method, query} calls.
-        val p = p.optJSONObject("payload") ?: p
-        val method = p.optString("method", "")
-        val result = try {
-            when (method) {
-                "listApps" -> {
-                    val apps = automationBridge.listApps()
-                    val arr = JSONArray()
-                    apps.forEach { arr.put(JSONObject(it)) }
-                    JSONObject().put("ok", true).put("apps", arr)
-                }
-                "launchApp" -> {
-                    val pkg = p.optString("query", "")
-                    val r: Map<String, Any?> = automationBridge.launchApp(pkg)
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
-                }
-                "snapshot" -> {
-                    val r: Map<String, Any?> = automationBridge.snapshot()
-                    val arr = JSONArray()
-                    (r["elements"] as? List<Map<String, Any?>> ?: emptyList()).forEach { arr.put(mapToJsonObject(it)) }
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject().put("elements", arr).put("topPackage", r["topPackage"]))
-                }
-                "tapLabel" -> {
-                    val label = p.optString("target", "")
-                    val r: Map<String, Any?> = automationBridge.tapLabel(label)
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
-                }
-                "scroll" -> {
-                    val label = p.optString("target", "")
-                    val down = p.optString("text", "") == "down"
-                    val r: Map<String, Any?> = automationBridge.scroll(label, down)
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
-                }
-                "typeText" -> {
-                    val label = p.optString("target", "")
-                    val text = p.optString("text", "")
-                    val r: Map<String, Any?> = automationBridge.typeText(label, text)
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
-                }
-                "pressBack" -> {
-                    val r: Map<String, Any?> = automationBridge.pressBack()
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject(r))
-                }
-                "runTask" -> {
-                    val taskId = p.optString("taskId", "task-" + System.currentTimeMillis())
-                    val arr = p.optJSONArray("steps")
-                    val steps = if (arr != null) {
-                        (0 until arr.length()).map { i ->
-                            val o = arr.optJSONObject(i) ?: JSONObject()
-                            mapOf(
-                                "action" to o.optString("action", ""),
-                                "target" to o.opt("target")?.toString(),
-                                "text" to o.opt("text")?.toString()
-                            )
-                        }
-                    } else emptyList<Map<String, String?>>()
-                    val r: Map<String, Any?> = automationBridge.runTask(taskId, steps)
-                    val results = (r["results"] as? List<Map<String, Any?>> ?: emptyList())
-                    val resultsArr = JSONArray()
-                    results.forEach { resultsArr.put(mapToJsonObject(it)) }
-                    JSONObject().put("ok", (r["ok"] as? Boolean ?: false)).put("result", JSONObject().put("stoppedAt", r["stoppedAt"]).put("results", resultsArr))
-                }
-                else -> JSONObject().put("ok", false).put("error", "unknown automation method: $method")
-            }
-        } catch (e: Exception) {
-            JSONObject().put("ok", false).put("error", "automation failed: ${e.message}")
-        }
-        resolve(requestId, result.optBoolean("ok", false), result.toString())
-    }
-
-    private fun notify(requestId: String, p: JSONObject) {
-        val title = p.optString("title", "Loona")
-        val message = p.optString("message", title)
-        LoonaAlerts.post(ctx, "reminder", "pal.notify." + System.currentTimeMillis(), title, message)
-        resolve(requestId, true, JSONObject().put("notified", title).toString())
-    }
-
-    private fun callLogJson(): String {
-        val arr = JSONArray()
-        try {
-            val c = ctx.contentResolver.query(
-                android.provider.CallLog.Calls.CONTENT_URI,
-                arrayOf(android.provider.CallLog.Calls.NUMBER, android.provider.CallLog.Calls.CACHED_NAME,
-                        android.provider.CallLog.Calls.TYPE, android.provider.CallLog.Calls.DATE),
-                null, null, android.provider.CallLog.Calls.DATE + " DESC"
-            )
-            c?.use {
-                var n = 0
-                while (it.moveToNext() && n < 20) {
-                    arr.put(JSONObject()
-                        .put("number", it.getString(0) ?: "")
-                        .put("name", it.getString(1) ?: "")
-                        .put("type", it.getInt(2))
-                        .put("at", it.getLong(3)))
-                    n++
-                }
-            }
-        } catch (e: SecurityException) {
-            return JSONObject().put("error", "call log permission").toString()
-        } catch (e: Exception) {
-            return JSONObject().put("error", "call log unavailable").toString()
-        }
-        return JSONObject().put("calls", arr).toString()
-    }
-
-    private fun openSettings(requestId: String, p: JSONObject) {
-        val panel = p.optString("panel", "wifi")
-        // Some panels don't exist on every OEM build — try the best target
-        // first and fall back rather than failing with nothing to offer.
-        val actions: List<String> = when (panel) {
-            "wifi" -> listOf(Settings.ACTION_WIFI_SETTINGS)
-            "bluetooth" -> listOf(Settings.ACTION_BLUETOOTH_SETTINGS, "android.settings.BLUETOOTH_SETTINGS")
-            "sound" -> listOf(Settings.ACTION_SOUND_SETTINGS)
-            "display" -> listOf(Settings.ACTION_DISPLAY_SETTINGS)
-            "battery" -> listOf(Intent.ACTION_POWER_USAGE_SUMMARY, Settings.ACTION_SETTINGS)
-            "apps" -> listOf(Settings.ACTION_APPLICATION_SETTINGS)
-            "tts" -> listOf(
-                "com.android.settings.TTS_SETTINGS",
-                TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
-                Settings.ACTION_SETTINGS
-            )
-            "voiceinput" -> listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_SETTINGS)
-            "language" -> listOf(Settings.ACTION_LOCALE_SETTINGS)
-            else -> listOf(Settings.ACTION_SETTINGS)
-        }
-        for (action in actions) {
-            try {
-                ctx.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                Log.d(TAG, "[Settings] $panel → $action")
-                resolve(requestId, true, JSONObject()
-                    .put("panel", panel).put("action", action).toString())
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "[Settings] $panel: $action unavailable")
-            }
-        }
-        resolve(requestId, false, err("no settings screen for $panel"))
-    }
 
     private fun batteryJson(): String {
         val intent = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -2455,67 +1880,6 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     private val BatteryManagerExtra_SCALE = "scale"
 
     /** What the app still needs the user to switch on, from the phone itself. */
-    private fun setupJson(): String {
-        val a11yOn = try {
-            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
-            (android.provider.Settings.Secure.getInt(
-                ctx.contentResolver, android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1) &&
-                am.isEnabled &&
-                (android.provider.Settings.Secure.getString(
-                    ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "")
-                    .contains(ctx.packageName)
-        } catch (e: Exception) { false }
-        return JSONObject()
-            .put("accessibility", a11yOn)
-            .put("overlay", Settings.canDrawOverlays(ctx))
-            .toString()
-    }
-
-    /** Open whichever phone setting is still missing (no computer needed). */
-    private fun openSetupSettings(requestId: String) {
-        try {
-            val i = if (!Settings.canDrawOverlays(ctx)) {
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            } else {
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(i)
-            resolve(requestId, true, "{}")
-        } catch (e: Exception) {
-            resolve(requestId, false, err(e.message ?: "cannot open settings"))
-        }
-    }
-
-    private fun statusJson(): String {
-        // The page asks for status on every start: a good moment to unpack the
-        // hotword model in the background instead of when music first plays.
-        try { hotword.prepare() } catch (e: Exception) { /* engine logs it */ }
-        val am = if (Build.VERSION.SDK_INT >= 31)
-            (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() else true
-        return JSONObject()
-            .put("notifications", scheduleBridge.notificationsEnabled())
-            .put("exactAlarms", am)
-            .put("writeSettings", Settings.System.canWrite(ctx))
-            .put("mic", ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            .put("camera", ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-            .put("overlay", Settings.canDrawOverlays(ctx))
-            .put("sdk", Build.VERSION.SDK_INT)
-            .toString()
-    }
-
-    private fun vibrate(ms: Long) {
-        val vm = ctx.getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
-        if (Build.VERSION.SDK_INT >= 26) {
-            vm.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
-        } else {
-            @Suppress("DEPRECATION")
-            vm.vibrate(ms)
-        }
-    }
-
-    /** Called when a scheduled item fires while the app is alive. */
     fun postAlert(kind: String, id: String, title: String, message: String) {
         LoonaAlerts.post(ctx, kind, id, title, message)
         event("alert", JSONObject().put("kind", kind).put("title", title).put("id", id))
