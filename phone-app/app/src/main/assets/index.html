@@ -10,7 +10,6 @@
          inline script below runs during parse; local scripts stay sync so
          PALWake/PALBrain exist when it executes) -->
     <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js" defer onerror="console.warn('[Boot] face-api CDN unreachable — face tracking off')"></script>
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js" defer onerror="console.warn('[Boot] socket.io CDN unreachable — LAN socket off')"></script>
     <script src="taby/index.js"></script>
     <script src="wake.js"></script>
     <script src="brain.js"></script>
@@ -1298,7 +1297,6 @@
       wakeArmed = false;
       setState('waking');
       if (uiCfg().chime !== false) playListenTone(true);
-      if (socket && socket.connected) socket.emit('wake_detected', { phrase: WAKE_PHRASE });
 
       wakePartial = (tail || '').trim();
       wakeTurnConsumed = false;
@@ -1707,35 +1705,6 @@
       if (/\b(hi|hello|hey|good morning|good evening|welcome|nice to meet)\b/.test(s)) return 'happy';
       if (/\?$/.test(s.trim())) return 'attentive';
       return 'happy';
-    }
-
-    function playSound(url, text) {
-      if (currentAudio) {
-        const old = currentAudio;
-        currentAudio = null;
-        try { old.pause(); } catch (e) {}
-      }
-
-      const audio = new Audio(url);
-      currentAudio = audio;
-
-      audio.addEventListener('play', () => {
-        if (audio !== currentAudio) return;
-        setState('speaking');
-        setMood(moodFromText(text));
-      }, { once: true });
-
-      const finish = () => {
-        if (audio !== currentAudio) return;
-        if (appState === 'speaking') setState('idle');
-      };
-      audio.addEventListener('ended', finish);
-      audio.addEventListener('error', finish);
-
-      audio.play().catch(e => {
-        console.warn('[Audio] Playback prevented:', e);
-        finish();
-      });
     }
 
     /* ══════════════════════════════════════════════════════════════
@@ -3283,128 +3252,6 @@
       };
       tick();
       setupTimer = setInterval(tick, 4000);
-    }
-
-    /* ══════════════════════════════════════════════════════════════
-       7. SOCKET.IO (optional — the legacy port-5000 server. Down ⇒
-       Loona still works standalone through the native brain.)
-       ══════════════════════════════════════════════════════════════ */
-
-    const SERVER_URL = '';
-    let socket = null;
-
-    // socket.io is deferred now: it may arrive after this point, so retry on
-    // load instead of giving up with "library missing" forever.
-    function initSocket() {
-      if (socket) return;
-      if (typeof io === 'function') {
-        try {
-          socket = io(SERVER_URL, { transports: ['websocket', 'polling'], reconnection: false });
-          window.socket = socket;
-        } catch (e) {
-          console.warn('[Socket] init failed, standalone mode:', e);
-          socket = null;
-        }
-      } else {
-        console.warn('[Socket] library missing, standalone mode');
-      }
-    }
-    if (typeof io === 'function') initSocket();
-    else window.addEventListener('load', initSocket, { once: true });
-
-    if (socket) {
-    socket.on('connect', () => {
-      console.log('[Socket] Connected to', SERVER_URL);
-      if (appState === 'dead') { setState('idle'); setMood('neutral'); }
-      startMicStreamFromExisting();
-    });
-
-    socket.on('disconnect', () => {
-      console.log('[Socket] Disconnected — standalone mode');
-      stopMicStream();
-      // NOTE: no more setState('dead') — the native brain keeps Loona alive.
-    });
-
-    socket.on('play_ack', () => {
-      noteActivity();
-      setMood('excited');
-      setTimeout(() => {
-        if (appState === 'idle') setMood('neutral');
-        else if (appState === 'listening') setMood('attentive');
-      }, 1200);
-    });
-
-    socket.on('show_book', () => {
-      noteActivity();
-      if (appState === 'idle' || appState === 'listening') setState('thinking');
-    });
-
-    socket.on('play_audio', (data) => {
-      noteActivity();
-      if (data && data.url) playSound(SERVER_URL + data.url, data.text);
-    });
-
-    socket.on('wake_detected', () => onWakeWord('server'));
-    socket.on('start_listening', () => { noteActivity(); setState('listening'); });
-    socket.on('stop_listening', () => { if (appState === 'listening') setState('idle'); });
-    socket.on('thinking', () => setState('thinking'));
-    socket.on('speaking', () => setState('speaking'));
-    socket.on('done_speaking', () => { if (appState === 'speaking') setState('idle'); });
-
-    socket.on('request_capture', () => {
-      // Look into the camera for the photo, then smile about it
-      if (appState !== 'speaking') {
-        gazeTX = 0; gazeTY = 0;
-        setMood('attentive');
-      }
-      if (!video.videoWidth || !video.videoHeight) {
-        socket.emit('client_frame', { image: null });
-        return;
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-      socket.emit('client_frame', {
-        image: canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
-      });
-    });
-    } // end if (socket)
-
-    /* ══════════════════════════════════════════════════════════════
-       8. MICROPHONE STREAMING TO THE SERVER
-       ══════════════════════════════════════════════════════════════ */
-
-    let mediaRecorder = null;
-
-    function startMicStreamFromExisting() {
-      if (mediaRecorder || !micStream || !socket) return;
-      try {
-        mediaRecorder = new MediaRecorder(micStream, { mimeType: 'audio/webm;codecs=opus' });
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0 && socket && socket.connected) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              socket.emit('client_audio', { audio: String(reader.result).split(',')[1] });
-            };
-            reader.readAsDataURL(e.data);
-          }
-        };
-        mediaRecorder.onerror = (e) => console.error('[Mic] Recorder error:', e);
-        mediaRecorder.start(250);
-        console.log('[Mic] Streaming to server');
-      } catch (err) {
-        console.error('[Mic] Recorder start failed:', err);
-        mediaRecorder = null;
-      }
-    }
-
-    function stopMicStream() {
-      if (mediaRecorder) {
-        try { mediaRecorder.stop(); } catch (e) {}
-        mediaRecorder = null;
-      }
     }
 
     /* ══════════════════════════════════════════════════════════════

@@ -377,7 +377,6 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
             js.append("localStorage.setItem('pal.ui',JSON.stringify(u));applyUi();")
         }
         js.append("applyVoiceConfig();")
-        js.append("if(typeof socket!=='undefined'&&socket)socket.disconnect();")
         js.append("return 'saved';}catch(e){return 'error: '+e}})()")
         val result = evalString(js.toString())
         hermesCheckedAt = 0
