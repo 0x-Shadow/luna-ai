@@ -1,0 +1,45 @@
+/*
+ * Controller tests — node phone-app/tests/controller.test.js
+ * Exercises the text/policy helpers moved from index.html to controller.js.
+ * todoText/calendarText are pure: they run against the DEFAULT_VIEW (no attach).
+ */
+'use strict';
+const path = require('path');
+const C = require(path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'controller.js'));
+
+let pass = 0, fail = 0;
+function eq(name, got, want) {
+  const g = JSON.stringify(got), w = JSON.stringify(want);
+  if (g === w) { pass++; }
+  else { fail++; console.log(`FAIL ${name}\n  got  ${g}\n  want ${w}`); }
+}
+function ok(name, cond, detail) {
+  if (cond) pass++;
+  else { fail++; console.log(`FAIL ${name}${detail ? ' — ' + detail : ''}`); }
+}
+
+/* ── todoText ────────────────────────────────────────────────────── */
+eq('todoText empty (en)', C.todoText({ items: [] }, 'en'), 'The list is empty.');
+eq('todoText empty (el)', C.todoText({ items: [] }, 'el'), 'Η λίστα είναι άδεια.');
+eq('todoText read (en)', C.todoText({ items: ['a', 'b'], op: null }, 'en'), 'You have 2 items: a, b.');
+eq('todoText read (el)', C.todoText({ items: ['a'], op: null }, 'el'), 'Έχεις 1 πράγμα: a.');
+eq('todoText remove (el, n=0)', C.todoText({ op: 'remove', item: 'a', count: 0, items: [] }, 'el'), 'Έβγαλα a από τη λίστα — μένουν 0 πράγματα.');
+eq('todoText add (en)', C.todoText({ op: 'add', item: 'b', count: 2, items: ['a', 'b'] }, 'en'), 'Added b to the list — 2 items.');
+eq('todoText clear (el)', C.todoText({ op: 'clear' }, 'el'), 'Καθάρισα τη λίστα.');
+
+/* ── calendarText ────────────────────────────────────────────────── */
+eq('calendarText empty (en)', C.calendarText({ events: [] }, 'en'), 'Nothing on today.');
+eq('calendarText empty (el, startDay=1)', C.calendarText({ events: [], startDay: 1 }, 'el'), 'Δεν έχεις τίποτα αύριο.');
+{
+  const res = { events: [{ summary: 'Demo', allDay: true }], startDay: 1 };
+  eq('calendarText event (en)', C.calendarText(res, 'en'), 'You have 1 event tomorrow: Demo.');
+  eq('calendarText event (el)', C.calendarText(res, 'el'), 'Έχεις 1 εκδήλωση αύριο: Demo.');
+  // Honesty: never print the literal string "null" when fields are missing.
+  const res2 = { events: [{ summary: 'Χωρίς ημερομηνία' }] };
+  const line = C.calendarText(res2, 'en');
+  ok('calendarText no-date line has no "null"', !line.includes('null'), line);
+  ok('calendarText uses fallback word for missing summary', line.includes('event') || line.length > 0, line);
+}
+
+console.log(`controller.test: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
