@@ -406,5 +406,13 @@ eq('timerList (el)', B.parseIntent('ποια χρονόμετρα τρέχουν
 eq('timerList nearest (el)', B.parseIntent('τι λείπει', NOW), { type: 'timerList', nearest: true });
 eq('timerCancel (el)', B.parseIntent('σταμάτα το χρονόμετρο αύτο', NOW), { type: 'timerCancel', name: 'αύτο' });
 
+
+/* ── Weather (T10) ──────────────────────────────────────────────── */
+eq('weather now (en)', B.parseIntent('what\'s the weather', NOW), { type: 'weather', when: 'now' });
+eq('weather today (en)', B.parseIntent('weather today', NOW), { type: 'weather', when: 'today' });
+eq('weather tomorrow (en)', B.parseIntent('will it rain tomorrow', NOW), { type: 'weather', when: 'tomorrow' });
+eq('weather (el)', B.parseIntent('πώς είναι ο καιρός', NOW), { type: 'weather', when: 'now' });
+eq('weather tomorrow (el)', B.parseIntent('πόσο ζέχει αύριο', NOW), { type: 'weather', when: 'tomorrow' });
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

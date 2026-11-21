@@ -155,6 +155,116 @@
       askHermes(text);
     }
 
+/* ═══════════════════════════════════════════════════════════════
+ Weather — Open-Meteo, keyless. Location from `pal.weather`
+ config (LAN panel → /api/config → PalServer.applyConfig),
+ resolved via geocoding-api.open-meteo.com and cached 30 days
+ in `pal.geo`. ═══════════════════════════════════════════════ */
+
+  function weatherCfg() {
+let stored = {};
+try { stored = JSON.parse(localStorage.getItem('pal.weather') || '{}'); } catch (e) { /* ignore */ }
+return { city: String(stored.city || '').trim() };
+  }
+
+  const WX = {
+0: { en: 'clear', el: 'Καθαρός' },
+1: { en: 'mostly clear', el: 'Ελαφρώς σύννεφα' },
+2: { en: 'partly cloudy', el: 'Ελαφρώς σύννεφα' },
+3: { en: 'overcast', el: 'Συννεφιά' },
+45: { en: 'fog', el: 'Ομίχλη' },
+48: { en: 'depositing fog', el: 'Ομίχλη' },
+51: { en: 'light rain', el: 'Ασθενής βροχή' },
+53: { en: 'rain', el: 'Βροχή' },
+55: { en: 'heavy rain', el: 'Έντονη βροχή' },
+58: { en: 'drizzle', el: 'Ασθενής βροχή' },
+61: { en: 'rain', el: 'Βροχή' },
+63: { en: 'moderate rain', el: 'Έντονη βροχή' },
+65: { en: 'heavy rain', el: 'Έντονη βροχή' },
+66: { en: 'freezing rain', el: 'Γκρίζα βροχή' },
+71: { en: 'sleet', el: 'Γκρίζα βροχή' },
+73: { en: 'moderate sleet', el: 'Γκρίζα βροχή' },
+75: { en: 'heavy sleet', el: 'Γκρίζα βροχή' },
+77: { en: 'snow grains', el: 'Αχνά χιόνια' },
+80: { en: 'showers', el: 'Συντομεύεις βροχή' },
+81: { en: 'showers', el: 'Βροχή' },
+82: { en: 'violent showers', el: 'Έντονες βροχές' },
+85: { en: 'snow showers', el: 'Αχνά χιόνια' },
+86: { en: 'snow showers', el: 'Χιονόνεφα' },
+95: { en: 'thunderstorm', el: 'Καταιγιδα' },
+96: { en: 'thunderstorm', el: 'Καταιγιδα' },
+99: { en: 'thunderstorm', el: 'Καταιγιδα' },
+  };
+
+  function weatherLine(data, when, lang) {
+const el = String(lang || '').toLowerCase().startsWith('el');
+const cur = data && data.current;
+if (!cur) return null;
+const cond = (WX[Number(cur.weather_code)] || {})[el ? 'el' : 'en'] || (el ? 'Κατάσταση' : 'State');
+const temp = Math.round(Number(cur.temperature_2m) || 0);
+const rain = Math.round(Number(cur.precipitation_probability) || 0);
+const whenText = when === 'tomorrow' ? (el ? 'Αύριο: ' : 'Tomorrow: ') : '';
+const rainText = rain > 30 ? (el ? ', ' + rain + '% βροχή' : ', ' + rain + '% rain') : '';
+const tom = data && data.tomorrow;
+const suffix = when === 'tomorrow' && tom
+  ? (el ? ` (υψηλός ${Math.round(tom.temperature_2m_max || 0)}, χαμηλός ${Math.round(tom.temperature_2m_min || 0)})`
+        : ` (high ${Math.round(tom.temperature_2m_max || 0)}, low ${Math.round(tom.temperature_2m_min || 0)})`)
+  : '';
+return whenText + cond + ', ' + temp + (el ? ' βαθμοί' : '°C') + rainText + suffix + '.';
+  }
+
+  async function weatherResolve(city, lang) {
+const c = String(city || '').trim();
+if (!c) return null;
+const lc = c.toLowerCase();
+let cached = null;
+try { cached = JSON.parse(localStorage.getItem('pal.geo') || '{}'); } catch (e) { /* ignore */ }
+if (cached && cached.key === lc && Date.now() - cached.at < 30 * 86400000 && cached.lat) {
+  return { lat: cached.lat, lon: cached.lon, label: cached.label || c };
+}
+try {
+  const r = await Bridge.call('http', {
+    url: 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(c) +
+         '&count=1&language=' + String(lang || '').split('-')[0],
+    method: 'GET'
+  }, 8000);
+  if (r && r.status >= 200 && r.status < 300 && r.body) {
+    const g = JSON.parse(r.body);
+    const loc = g && g.results && g.results[0];
+    if (loc && loc.latitude != null) {
+      const out = { lat: loc.latitude, lon: loc.longitude, label: loc.name || c };
+      try { localStorage.setItem('pal.geo', JSON.stringify({ key: lc, at: Date.now(), ...out })); } catch (e) { /* ignore */ }
+      return out;
+    }
+  }
+} catch (e) { /* geocoding failed — leave cached for later */ }
+return null;
+  }
+
+  async function fetchWeather(city, when, lang) {
+const loc = await weatherResolve(city, lang);
+if (!loc) return null;
+try {
+  const r = await Bridge.call('http', {
+    url: 'https://api.open-meteo.com/v1/forecast?latitude=' + loc.lat + '&longitude=' + loc.lon +
+         '&current=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto&language=' + encodeURIComponent(String(lang || '').split('-')[0]),
+    method: 'GET'
+  }, 8000);
+  if (!r || r.status < 200 || r.status > 299) throw new Error('status ' + (r && r.status));
+  const body = JSON.parse(r.body);
+  const out = { current: body.current || {}, tomorrow: null };
+  const d = body.daily || {};
+  const codes = d.weather_code || [];
+  out.tomorrow = codes[1] != null
+    ? { weather_code: codes[1], temperature_2m_max: d.temperature_2m_max && d.temperature_2m_max[1], temperature_2m_min: d.temperature_2m_min && d.temperature_2m_min[1] }
+    : null;
+  return out;
+} catch (e) {
+  return null;
+}
+  }
+
+
     async function executeLocal(action, text, opts) {
       const silent = !!(opts && opts.silent);
       const confirmed = !!(opts && opts.confirmed);
@@ -274,7 +384,15 @@
           break;
         }
         case 'notify':     call = Bridge.call('notify', { title: action.title, message: action.title }); break;
-        case 'timerList': {
+      case 'weather': {
+        const voice = VC().voiceLang();
+        const data = await fetchWeather(weatherCfg().city, action.when, voice);
+        const line = data ? weatherLine(data, action.when, voice) : null;
+        if (line) speakLine(line);
+        else speakLine(VC().tr('Δεν μπορώ να φτάσω τον καιρό τώρα — έλεγξε τη σύνδεση.', "I can't reach the weather right now — check your connection."));
+        break;
+      }
+      case 'timerList': {
           const r = await Bridge.call('timerList', {}, 15000);
           const line = timerListText(r && r.items, Date.now(), voiceLang(), action.nearest);
           if (!silent) { speakLine(line); VC().showCard('list', line); }
@@ -786,7 +904,7 @@
   const PALController = { state, attach, startTurn, googleListen, endTurn,
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
-    timerListText, resetCommandQuiet };
+    timerListText, weatherCfg, fetchWeather, weatherLine, resetCommandQuiet };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

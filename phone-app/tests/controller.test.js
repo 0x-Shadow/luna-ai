@@ -49,5 +49,13 @@ eq('timerListText (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, 
 eq('timerListText nearest (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en', true), 'Call mom, 2 minutes left.');
 eq('timerListText (el)', C.timerListText([{title:'Καφές', remainingMs: 60000}], 0, 'el'), 'Καφές, 1 λεπτό απομένει.');
 
+
+/* ── T10: weather (Open-Meteo) ─────────────────────────────────── */
+eq('weatherLine now (en)', C.weatherLine({ current: { temperature_2m: 21.4, weather_code: 61, precipitation_probability: 45 } }, 'now', 'en'), 'rain, 21°C, 45% rain.');
+ok('weatherLine has temp (el)', /Βαθμοί|βαθμοί/.test(C.weatherLine({ current: { temperature_2m: 21, weather_code: 0, precipitation_probability: 0 } }, 'now', 'el')), C.weatherLine({ current: { temperature_2m: 21, weather_code: 0, precipitation_probability: 0 } }, 'now', 'el'));
+ok('weatherLine null when no data', C.weatherLine(null, 'now', 'en') === null);
+eq('weatherLine tomorrow (en) has day range', (() => { const l = C.weatherLine({ current: { temperature_2m: 10, weather_code: 0, precipitation_probability: 0 }, tomorrow: { temperature_2m_max: 18, temperature_2m_min: 12 } }, 'tomorrow', 'en'); return /high 18, low 12/.test(l) ? 'ok' : l; })(), 'ok');
+eq('weatherCfg defaults', C.weatherCfg().city, '');
+
 console.log(`controller.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

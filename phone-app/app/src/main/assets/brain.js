@@ -444,6 +444,12 @@
     if (/(ποια χρονόμετρα τρέχουν|τα χρονόμετρα)\b/.test(s) || /^τι λείπει/.test(s)) {
       return { type: 'timerList', nearest: /^τι λείπει/.test(s) };
     }
+    // ── Weather (Greek) — Open-Meteo, keyless ──
+    if (/(?:καιρ[όο]|θέρμοκρασ[ίι]α|βροχ[ήη]|συνν[εέ]φι[αά]|ζ[έέ]χει|ζ[έέ]ση|χίνι|υγρασ[ίι]α)/i.test(s) || /\bπώς είναι\b/.test(s)) {
+      const when = /αύριο/.test(s) ? 'tomorrow' : /σήμερα/.test(s) ? 'today' : 'now';
+      return { type: 'weather', when };
+    }
+
     return null;
   }
 
@@ -785,6 +791,14 @@
     if (/^(?:what timers are running|how much time is left)\b/.test(s) || /^ποια χρονόμετρα/.test(s) || /^τι λείπει/.test(s)) {
       return { type: 'timerList', nearest: /how much time is left/.test(s) };
     }
+    // ── Weather (Open-Meteo, keyless) ──
+    // "what's the weather", "will it rain tomorrow"
+    m = /\b(?:weather|rain|hot|warm|cold)\b/.exec(s);
+    if (m) {
+      const when = /tomorrow/.test(s) ? 'tomorrow' : /today/.test(s) ? 'today' : 'now';
+      return { type: 'weather', when };
+    }
+
     return null;
   }
 

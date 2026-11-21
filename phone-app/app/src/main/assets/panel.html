@@ -384,6 +384,10 @@
       <div class="divider"></div>
 
       <h2><svg><use href="#i-wave"/></svg>Φωνή</h2>
+      <div class="field">
+        <label for="wcity">Weather city (Open-Meteo)</label>
+        <input id="wcity" type="text" spellcheck="false" placeholder="Athens, GR">
+      </div>
       <div class="cols">
         <div class="field">
           <label for="lang">Γλώσσα</label>
@@ -964,6 +968,12 @@
   }
   ['lang', 'stt'].forEach(function (id) { $(id).addEventListener('change', pushVoice); });
   $('whisper').addEventListener('change', pushVoice);
+
+  /* ── weather (keyless Open-Meteo) — auto-save ── */
+  function pushWeather() {
+    api('/api/config', { weather: { city: $('wcity').value.trim() } }).catch(function (e) { toast('Weather update failed: ' + e.message, 'bad'); });
+  }
+  $('wcity').addEventListener('change', pushWeather);
 
   /* ── settings (auto-save, debounced) ──────────── */
 
