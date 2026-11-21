@@ -432,8 +432,9 @@ try {
       }
 
       // Risk-based confirmation: destructive actions need a yes/no tap unless
-      // confirmLevel is 'none' (or already confirmed).
-      const DESTRUCTIVE = new Set(['reminder', 'alarm', 'timer', 'cancel']);
+      // confirmLevel is 'none' (or already confirmed). Timers start on the
+      // phrase itself — a countdown timer is low-risk; its alert notifies.
+      const DESTRUCTIVE = new Set(['reminder', 'alarm', 'cancel']);
       const level = VC().uiCfg().confirmLevel;
       const needsConfirm = DESTRUCTIVE.has(action.type) && level !== 'none' && !confirmed;
       if (needsConfirm) {
