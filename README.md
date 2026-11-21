@@ -12,7 +12,7 @@ PAL9000 is a desktop robot that sits on your desk, follows you with its eyes and
 
 - **Pi Pico W** — 2-DOF gimbal control (pan/tilt servos)
 - **Android phone** — the "brain" running Loona, an AI assistant with wake-word detection, local intent parsing, app control, media sessions, and background operation
-- **MacBook / laptop** — optional LLM server (Hermes / llama.cpp) for complex reasoning, Whisper STT, and calendar integration
+- **MacBook / laptop** — optional Hermes-compatible LLM server for complex reasoning, Whisper STT, and calendar integration
 - **ESP32** — optional motion controller for the base
 
 The system is designed around a **three-layer architecture** so simple commands never wait on slow AI reasoning:
@@ -54,7 +54,7 @@ Web control panel served by the phone at `http://<phone-ip>:8899/` — configure
 
 ## Hardware requirements
 
-- Android phone (Termux-compatible) running as the robot's face/brain
+- Android phone running as the robot's face/brain
 - Pi Pico W (Micropython) for gimbal servo control
 - 2 DOF gimbal with 2 servos (pan GP0, tilt GP1)
 - Webcam (for face tracking on the laptop)
@@ -66,16 +66,13 @@ Web control panel served by the phone at `http://<phone-ip>:8899/` — configure
 ## Software architecture
 
 ```
-laptop/llm-server/   — Flask + SocketIO server, Whisper STT, optional Hermes client
 laptop/robot-controller/ — optional desktop controller
 phone-app/           — Android app (Kotlin + WebView), Loona brain + UI
-phone/               — Termux server (legacy)
 pico/main.py         — Micropython gimbal control
 esp32/               — Optional motion controller firmware
 ```
 
 ### Communication
-- Phone ↔ Laptop: Socket.IO (port 5000) for legacy frame/audio streaming
 - Phone ↔ Hermes: Native HTTP (CORS-free) to `http://<nuc-ip>:8642/v1/chat/completions`
 - Phone ↔ Pico: Serial over USB (GP0/GP1 servos)
 
@@ -89,26 +86,11 @@ esp32/               — Optional motion controller firmware
 3. Wire servos: GP0 (pan), GP1 (tilt), with shared ground to your power source.
 4. On power cycle, the head centers to (0,0).
 
-### 2. Laptop LLM server (optional — for Hermes reasoning)
-1. Install Homebrew, then: `brew install llama-cpp ffmpeg portaudio python@3.13`
-2. Copy `laptop/llm-server` and `laptop/robot-controller` to your MacBook.
-3. In `llm-server`: `python3 -m venv venv && source venv/bin/activate && pip3 install -r requirements.txt`
-4. Build whisper.cpp (see [whisper-cpp quickstart](https://github.com/ggerganov/whisper.cpp)).
-5. Start llama.cpp server:
-   ```
-   llama-server \
-     -hf unsloth/gemma-4-12B-it-qat-GGUF:UD-Q4_K_XL \
-     --jinja --ngl 999 -c 16384 --fa on --host 127.0.0.1 --port 8080
-   ```
-6. Get your MacBook's local IP: `ipconfig getifaddr en0`
-7. Start the server: `cd llm-server && source venv/bin/activate && python3 app.py`
+### 2. Hermes server (optional — for Hermes reasoning)
+The Hermes-compatible server runs on your LAN machine — set its URL + key in the app settings or LAN panel.
 
 ### 3. Android phone (Loona brain)
-1. Install **Termux** (recommend F-Droid version).
-2. Copy `phone-app/` into Termux.
-3. `pkg install python3 && pip3 install flask`
-4. Ensure phone and MacBook are on the same Wi-Fi.
-5. Run: `python3 app.py <MacBook-IP>`
+Build `phone-app` (`$GRADLE :app:assembleDebug`) and install the APK on the phone.
 
 ### 4. Calibrate face tracking
 1. Print the AprilTag (tag36h11 #42).
