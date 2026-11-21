@@ -1027,7 +1027,14 @@ try {
     }
 
     // Caption + TTS + mood; the turn ends when TTS reports done.
-    function speakLine(text) {
+    if (typeof Bridge !== 'undefined') Bridge.on('bargein', () => {
+    if (VC().appState === 'speaking') {
+      abortAll();
+      VC().startTurn('');
+    }
+  });
+
+  function speakLine(text) {
       VC().showReply(text);
       console.log('[Loona] ' + text);
       if (!Bridge.has()) {
@@ -1045,6 +1052,7 @@ try {
       // is still armed and the wake word never comes back a second time.
       VC().wakeLoopOn = false;
       Bridge.call('stopListen', {}, 5000).catch(() => {});
+      Bridge.call('bargein', { on: true }, 5000).catch(() => {});
       state.ttsPending = 0;
       speakChunk(text, true);
       // Watchdog: if the engine never reports done (flushed, crashed, or a

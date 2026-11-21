@@ -71,6 +71,13 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     override val hostCtx: Context get() = ctx
     private val haBridge = HaBridge(this)
     override val scheduleBridge: ScheduleBridge = ScheduleBridge(this)
+    private val bargeInListener = BargeInListener(this)
+
+    private fun bargein(requestId: String, p: JSONObject) {
+        val threshold = p.optInt("threshold", BargeInListener.DEFAULT_THRESHOLD).coerceAtLeast(1)
+        if (p.optBoolean("on", true)) bargeInListener.start(threshold) else bargeInListener.stop()
+        resolve(requestId, true, JSONObject().put("active", bargeInListener.active).toString())
+    }
 
     companion object {
         private const val TAG = "PAL9000"
@@ -84,7 +91,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
             "openSetup", "panel", "reminder", "alarm", "timer", "search", "setAppAccess",
             "settings", "setup", "speak", "status", "sttState", "stopListen", "stopSpeak",
             "stream", "torch", "transcribe", "url", "vibrate", "volume", "voice", "voices",
-            "youtube", "spotify", "timerList", "timerCancel"
+            "youtube", "spotify", "timerList", "timerCancel", "bargein"
         )
 
         /** Home Assistant domains voice/panel commands may call. Deliberately
@@ -164,6 +171,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         "timer" to { id, p -> scheduleBridge.schedule(id, "timer", p) },
         "timerList" to { id, p -> scheduleBridge.timerList(id) },
         "timerCancel" to { id, p -> scheduleBridge.timerCancel(id, p) },
+        "bargein" to { id, p -> bargein(id, p) },
         "cancel" to { id, p -> scheduleBridge.cancel(id, p) },
         "torch" to { id, p -> deviceBridge.torch(id, p) },
         "brightness" to { id, p -> deviceBridge.brightness(id, p) },
@@ -1038,7 +1046,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     // the reply ends, read that as "music is playing", latched musicBeforeLoop
     // and pressed Play into Spotify — playback nobody asked for after any reply,
     // failed command included. Only count audio from *other* apps.
-    @Volatile private var ttsSpeaking = false
+    @Volatile override var ttsSpeaking = false
     @Volatile private var ttsEndedAt = 0L
     private val TTS_TAIL_MS = 900L
 
