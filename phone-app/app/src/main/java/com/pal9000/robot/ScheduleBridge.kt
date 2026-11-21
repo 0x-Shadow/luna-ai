@@ -296,7 +296,9 @@ class AlertReceiver : BroadcastReceiver() {
         val title = intent.getStringExtra(PalBridge.EXTRA_TITLE) ?: "Loona"
         val message = intent.getStringExtra(PalBridge.EXTRA_TITLE + "_msg") ?: title
         Log.d("PAL9000", "[Alert] fired $kind: $title")
-        LoonaAlerts.post(context, kind, id, title, message)
+        // Timers ring like alarms — the user asked the countdown to ring.
+        val alertKind = if (kind == "timer") "alarm" else kind
+        LoonaAlerts.post(context, alertKind, id, title, message)
         // If the app is alive, let the face react too.
         (context.applicationContext as? PalApp)?.bridge?.emitAlert(kind, id, title)
     }
