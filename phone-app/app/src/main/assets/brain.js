@@ -691,6 +691,14 @@
     // "open google" / "use google" → open Google search
     if (/\b(?:open|go to|use)\s+google\b/.test(s)) return { type: 'search', query: '' };
 
+    // "countdown for 5 seconds" — "countdown" as an alias for the timer rule.
+    // Must come before the openApp rule below (it would swallow "start countdown").
+    m = /\b(?:a|an|start|set|run)?\s*countdown\s*(?:for|of)?\s*(.+)$/.exec(body.toLowerCase());
+    if (m) {
+      const ms = parseRelative('in ' + m[1]);
+      if (ms != null) return { type: 'timer', ms: ms, label: cap(m[1].trim()) };
+    }
+
     // open an app
     m = /\b(?:open|launch|start|run)\s+(?:the\s+)?(.+?)\s*$/.exec(body.toLowerCase());
     if (m && !/^(settings\b)/.test(m[1]) && !/\b(a|the)?\s*(timer|alarm|reminder)\b/.test(m[1])) {

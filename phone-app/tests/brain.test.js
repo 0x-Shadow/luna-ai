@@ -447,5 +447,18 @@ eq('stop (el)', B.parseIntent('σταμάτα', NOW), { type: 'stop' });
 eq('stop Greek variant', B.parseIntent('στοπ', NOW), { type: 'stop' });
 ok('non-exact stop not stop-command (en)', B.parseIntent('stop the music', NOW) === null);
 
+
+/* ── "countdown" alias for timers (device complaint fix) ──────── */
+{
+  const a = B.parseIntent('countdown for 5 seconds', NOW);
+  eq('countdown for 5 seconds → timer/5s', a && [a.type, a.ms], ['timer', 5000]);
+  const b = B.parseIntent('start countdown for 5 seconds', NOW);
+  eq('start countdown for 5 seconds → timer/5s', b && [b.type, b.ms], ['timer', 5000]);
+  const c = B.parseIntent('a countdown of 10 seconds', NOW);
+  eq('a countdown of 10 seconds → timer/10s', c && [c.type, c.ms], ['timer', 10000]);
+  const d = B.parseIntent('countdown', NOW);
+  ok('bare countdown without duration → not timer', d === null || d.type !== 'timer');
+}
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
