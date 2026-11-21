@@ -11,6 +11,7 @@
          PALWake/PALBrain exist when it executes) -->
     <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js" defer onerror="console.warn('[Boot] face-api CDN unreachable — face tracking off')"></script>
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js" defer onerror="console.warn('[Boot] socket.io CDN unreachable — LAN socket off')"></script>
+    <script src="taby/index.js"></script>
     <script src="wake.js"></script>
     <script src="brain.js"></script>
   <style>
@@ -102,6 +103,21 @@
       transition: transform 0.55s cubic-bezier(0.34, 1.3, 0.64, 1);
       transform-origin: 50% 85%;
     }
+
+    /* ── Taby face pack (alternative face — see TABY_FACES in the script) ──
+       Same 8:5 box as the head, so the animations fill it exactly. */
+    .taby-face {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+      background: #000;
+    }
+    body.face-taby .taby-face { display: block; }
+    body.face-taby .face-layer { display: none; }
+    body.face-taby #zz { display: none; }
 
     /* ── Face states: stacked SVGs crossfaded by .active ─────────── */
     .eye-tracker {
@@ -339,6 +355,71 @@
       width: 68px; height: 68px;
       z-index: 120;
     }
+    /* ── Taby animation admin: browse and pin any bundled animation ── */
+    #anim-admin {
+      position: fixed;
+      inset: 0;
+      z-index: 210;
+      display: none;
+      flex-direction: column;
+      padding: 16px;
+      background: #05060a;
+      font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      color: #eaf6ff;
+    }
+    #anim-admin.open { display: flex; }
+    #anim-admin .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+    #anim-admin .bar h3 {
+      flex: 1;
+      margin: 0;
+      font-size: 13px;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      color: rgba(150, 214, 255, 0.8);
+    }
+    #anim-admin .bar button {
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(122, 211, 255, 0.4);
+      background: rgba(122, 211, 255, 0.14);
+      color: #eaf6ff;
+      font-family: inherit;
+      font-size: 12px;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+    }
+    #anim-grid {
+      flex: 1;
+      overflow-y: auto;
+      display: grid;
+      gap: 8px;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      padding-bottom: 12px;
+    }
+    .anim-tile {
+      min-height: 44px;
+      padding: 10px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.82);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.25;
+      text-align: left;
+    }
+    .anim-tile.on {
+      border-color: rgba(122, 211, 255, 0.85);
+      background: rgba(122, 211, 255, 0.18);
+      color: #fff;
+    }
+    #anim-admin .note {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.4);
+    }
+
     #config-panel {
       position: fixed;
       inset: 0;
@@ -443,6 +524,7 @@
   <div id="status-banner">Tap anywhere to enable camera &amp; microphone</div>
 
   <div class="robot-head" id="head">
+    <img class="taby-face" id="taby-face" alt="">
     <div class="face-layer" id="face-layer">
       <!-- Eyes: hand-drawn face states (35-expression style), crossfaded by
            .active; the tracker div slides them for gaze/saccades -->
@@ -595,6 +677,12 @@
         <option value="en-US">English</option>
       </select>
     </label>
+    <label>Face / Πρόσωπο
+      <select id="cfg-face">
+        <option value="loona">Loona</option>
+        <option value="taby">Taby</option>
+      </select>
+    </label>
     <label class="chk"><input type="checkbox" id="cfg-ond"> On-device only (audio never leaves the phone)</label>
     <label>Whisper (LAN)<input id="cfg-whisper" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://whisper.example.com:10300"></label>
     <label class="chk"><input type="checkbox" id="cfg-whisper-on"> Hear commands with whisper on the LAN</label>
@@ -610,11 +698,15 @@
       <button id="cfg-ha-find">Find server</button>
       <button id="cfg-ha-test">Test</button>
     </div>
+    <label>Send lists to<select id="cfg-ha-notify"><option value="">Auto (this phone)</option></select></label>
     <p id="cfg-ha-status">Home Assistant: not configured</p>
     <p style="opacity:.65;font-size:12px;margin:2px 0 8px">Token: Home Assistant app → Profile → Security → Long-lived access tokens.</p>
     <div class="row">
       <button id="cfg-save">Save</button>
       <button id="cfg-close">Close</button>
+    </div>
+    <div class="row">
+      <button id="cfg-anim">Animations</button>
     </div>
     <p id="cfg-hint">Hold the bottom-left corner for a second to reopen.</p>
     <p id="cfg-panel">Web panel: —</p>
@@ -626,6 +718,17 @@
       <button id="cfg-diag-clear">Clear</button>
     </div>
     <pre id="cfg-diag-out"></pre>
+  </div>
+
+  <div id="anim-admin">
+    <div class="bar">
+      <h3>Taby animations</h3>
+      <button id="anim-auto" type="button">Auto</button>
+      <button id="anim-close" type="button">Close</button>
+    </div>
+    <div id="anim-grid"></div>
+    <p class="note">Tap one to pin it — she keeps playing it until you press Auto.
+      Auto follows her state again. Animations by TRIIIS LABS (Taby Artwork Terms).</p>
   </div>
 
   <div id="action-card"><span class="ic"></span><div><div class="t"></div><div class="d"></div></div></div>
@@ -952,6 +1055,106 @@
       wakeStatus.classList.add('visible');
     }
 
+    /* ── Taby face pack ──
+     * Alternative face: the character animations from TRIIIS LABS' Physical
+     * Taby firmware (github.com/TRIIIS-LABS/firmware-taby). One looping GIF
+     * per state, mapped onto Loona's own state machine. See taby/NOTICE.txt
+     * for the attribution these terms require. */
+    const TABY_FACES = {
+      idle: 'idle_01_loop',
+      waking: 'listening_in',
+      listening: 'listening_loop',
+      thinking: 'working_loop',
+      speaking: 'talking_default_loop',
+      sleeping: 'relaxing_01_loop',
+      dead: 'relaxing_01_loop'
+    };
+    const tabyFaceEl = document.getElementById('taby-face');
+    function tabyFaceOn() { return uiCfg().faceStyle === 'taby'; }
+    function setTabyFace(state) {
+      if (!tabyFaceEl || !tabyFaceOn()) return;
+      // A pinned animation (admin screen) wins over the state mapping.
+      const name = uiCfg().tabyAnim || TABY_FACES[state] || TABY_FACES.idle;
+      const src = 'taby/' + name + '.gif';
+      if (tabyFaceEl.getAttribute('src') !== src) tabyFaceEl.setAttribute('src', src);
+    }
+    function applyFaceStyle() {
+      const on = tabyFaceOn();
+      document.body.classList.toggle('face-taby', on);
+      if (on) setTabyFace(appState);
+      else if (tabyFaceEl) tabyFaceEl.removeAttribute('src');
+    }
+
+    /* ── animation admin ──
+     * Every animation in the packed index, tappable to pin on her face.
+     * Pinned id lives in pal.ui.tabyAnim; empty means "follow the state". */
+    const animAdminEl = document.getElementById('anim-admin');
+    const animGridEl = document.getElementById('anim-grid');
+    let tabyIndexPromise = null;
+
+    function loadTabyIndex() {
+      if (!tabyIndexPromise) {
+        // window.TABY_ANIMATIONS comes from taby/index.js: a plain script tag
+        // works from file://, while fetch() of a local asset is blocked.
+        const listed = (window.TABY_ANIMATIONS || []).slice();
+        tabyIndexPromise = Promise.resolve(
+          listed.length ? listed : Array.from(new Set(Object.values(TABY_FACES)))
+        );
+      }
+      return tabyIndexPromise;
+    }
+
+    function markPinnedTile() {
+      const pinned = uiCfg().tabyAnim || '';
+      animGridEl.querySelectorAll('.anim-tile').forEach(el => {
+        el.classList.toggle('on', el.dataset.id === pinned);
+      });
+    }
+
+    function openAnimAdmin() {
+      if (!animAdminEl) return;
+      animAdminEl.classList.add('open');
+      if (animGridEl.dataset.ready === '1') { markPinnedTile(); return; }
+      loadTabyIndex().then(ids => {
+        animGridEl.innerHTML = '';
+        ids.forEach(id => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'anim-tile';
+          b.dataset.id = id;
+          b.textContent = id.replace(/_/g, ' ');
+          b.addEventListener('click', () => pinAnim(id));
+          animGridEl.appendChild(b);
+        });
+        animGridEl.dataset.ready = '1';
+        markPinnedTile();
+      });
+    }
+
+    function pinAnim(id) {
+      const u = uiCfg();
+      u.faceStyle = 'taby';       // a Taby clip needs the Taby face on
+      u.tabyAnim = id;
+      localStorage.setItem('pal.ui', JSON.stringify(u));
+      applyUi();
+      closeAnimAdmin();
+    }
+
+    function clearPinnedAnim() {
+      const u = uiCfg();
+      u.tabyAnim = '';
+      localStorage.setItem('pal.ui', JSON.stringify(u));
+      applyUi();
+      closeAnimAdmin();
+    }
+
+    function closeAnimAdmin() {
+      if (animAdminEl) animAdminEl.classList.remove('open');
+    }
+    document.getElementById('cfg-anim').addEventListener('click', openAnimAdmin);
+    document.getElementById('anim-close').addEventListener('click', closeAnimAdmin);
+    document.getElementById('anim-auto').addEventListener('click', clearPinnedAnim);
+
     function setState(next) {
       if (appState === next) {
         // Re-entering idle must still re-arm the wake word, otherwise a turn
@@ -960,6 +1163,7 @@
         return;
       }
       appState = next;
+      setTabyFace(next);
       noteActivity();
       document.body.classList.toggle('state-sleeping', next === 'sleeping');
       document.body.classList.toggle('state-dead', next === 'dead');
@@ -1640,6 +1844,38 @@
     const cfgHaUrl = document.getElementById('cfg-ha-url');
     const cfgHaToken = document.getElementById('cfg-ha-token');
     const cfgHaStatus = document.getElementById('cfg-ha-status');
+    const cfgHaNotify = document.getElementById('cfg-ha-notify');
+
+    // "Send me the list" goes to this notify service. Populated from HA so the
+    // names match exactly; Auto = the phone's own companion app.
+    function loadHaNotifyTargets(saved) {
+      Bridge.call('ha', { action: 'notifyTargets' }, 15000).then(r => {
+        const list = (r && r.targets) || [];
+        const want = saved != null ? saved : ((r && r.saved) || '');
+        cfgHaNotify.innerHTML = '';
+        const auto = document.createElement('option');
+        auto.value = '';
+        auto.textContent = 'Auto (this phone)';
+        cfgHaNotify.appendChild(auto);
+        list.forEach(t => {
+          const o = document.createElement('option');
+          o.value = t.service;
+          o.textContent = t.name + ' (' + t.service + ')';
+          cfgHaNotify.appendChild(o);
+        });
+        if (want && !list.some(t => t.service === want)) {
+          const o = document.createElement('option');
+          o.value = want;
+          o.textContent = want + ' (not in Home Assistant)';
+          cfgHaNotify.appendChild(o);
+        }
+        cfgHaNotify.value = want || '';
+        cfgHaNotify.dataset.loaded = '1';
+      }).catch(() => {
+        // HA unreachable: keep the old value and don't let Save overwrite it.
+        cfgHaNotify.value = saved || '';
+      });
+    }
 
     function openConfig() {
       const c = hermesCfg();
@@ -1658,12 +1894,14 @@
         cfgHaStatus.textContent = r.url
           ? (r.hasToken ? 'Home Assistant: configured' : 'Home Assistant: URL set, token missing')
           : 'Home Assistant: not configured';
+        loadHaNotifyTargets(r.notify || '');
       }).catch(() => { cfgHaStatus.textContent = 'Home Assistant: not reachable'; });
       const v = voiceCfg();
       document.getElementById('cfg-lang').value = v.lang;
       document.getElementById('cfg-ond').checked = !!v.onDevice;
       document.getElementById('cfg-whisper').value = v.whisper || '';
       document.getElementById('cfg-whisper-on').checked = v.whisperOn !== false;
+      document.getElementById('cfg-face').value = uiCfg().faceStyle === 'taby' ? 'taby' : 'loona';
       cfgHint.textContent = 'Hold the bottom-left corner for a second to reopen.';
       const panelEl = document.getElementById('cfg-panel');
       if (isNative()) {
@@ -1731,9 +1969,16 @@
         modelFast: (cfgModelFast.value || '').trim() || PALBrain.DEFAULT_CONFIG.modelFast
       };
       localStorage.setItem('pal.hermes', JSON.stringify(cfg));
+      // Face style is a look setting, not a voice one — keep it with the rest
+      // of pal.ui and apply it now so the switch is visible immediately.
+      const uiNow = uiCfg();
+      uiNow.faceStyle = document.getElementById('cfg-face').value === 'taby' ? 'taby' : 'loona';
+      localStorage.setItem('pal.ui', JSON.stringify(uiNow));
+      applyUi();
       // Home Assistant (native prefs — never written to localStorage so the
       // token can't leak into page storage the panel reads).
       const haPayload = { action: 'config', url: (cfgHaUrl.value || '').trim() };
+      if (cfgHaNotify.dataset.loaded) haPayload.notify = cfgHaNotify.value || '';
       if ((cfgHaToken.value || '').trim()) haPayload.token = cfgHaToken.value.trim();
       Bridge.call('ha', haPayload, 5000).then(r => {
         cfgHaStatus.textContent = r.url
@@ -1886,6 +2131,8 @@
         rate: 1,          // speech rate
         pitch: 1,         // speech pitch
         face: 1,          // face zoom
+        faceStyle: 'taby', // 'taby' (animations, follows her state) | 'loona' (drawn eyes)
+        tabyAnim: '',     // pinned Taby animation id; '' = follow her state
         clock: true,      // clock in the corner
         keepAwake: true,  // keep the screen on
         dimMin: 0,        // dim after N idle minutes (0 = never)
@@ -1913,6 +2160,7 @@
       const u = uiCfg();
       const head = document.getElementById('head');
       if (head) head.style.zoom = String(u.face || 1);
+      applyFaceStyle();
       wakeEnabled = u.wake !== false;
       updateClock();
       if (isNative()) {
@@ -1954,7 +2202,8 @@
       reminder: '⏰', alarm: '⏱', timer: '⏲', torch: '🔦', brightness: '🔆',
       volume: '🔊', openApp: '📱', settings: '⚙️', battery: '🔋',
       dial: '📞', search: '🔎', youtube: '▶️', navigate: '🧭',
-      url: '🌐', media: '🎵', notify: '📌', cancel: '🚫', time: '🕒', date: '📅'
+      url: '🌐', media: '🎵', notify: '📌', cancel: '🚫', time: '🕒', date: '📅',
+      list: '🛒'
     };
     const ACTION_LABEL = {
       reminder: ['Υπενθύμιση', 'Reminder'], alarm: ['Ξυπνητήρι', 'Alarm'],
@@ -1965,7 +2214,8 @@
       search: ['Αναζήτηση', 'Search'], youtube: ['YouTube', 'YouTube'],
       navigate: ['Πλοήγηση', 'Directions'], url: ['Σελίδα', 'Web page'],
       media: ['Μουσική', 'Media'], notify: ['Σημείωση', 'Note'],
-      cancel: ['Ακύρωση', 'Cancel'], time: ['Ώρα', 'Time'], date: ['Ημερομηνία', 'Date']
+      cancel: ['Ακύρωση', 'Cancel'], time: ['Ώρα', 'Time'], date: ['Ημερομηνία', 'Date'],
+      list: ['Λίστα', 'List']
     };
 
     let cardAction = null;
@@ -2004,6 +2254,28 @@
     let haRetried = false;     // at most one Hermes retry per utterance
     let resumeMediaAfterSpeech = false; // TTS takes audio focus and pauses the player
     let turnActive = false;
+    let commandQuietTimer = null;
+    let pendingCommandText = null;
+    const COMMAND_QUIET_MS = 800;
+
+    // The user finished speaking: run the command collected so far.
+    function resetCommandQuiet() {
+      clearTimeout(commandQuietTimer);
+      commandQuietTimer = setTimeout(() => {
+        commandQuietTimer = null;
+        const t = pendingCommandText;
+        pendingCommandText = null;
+        if (turnActive && t) {
+          console.log('[Turn] user quiet — running command');
+          // Mark the utterance consumed so a late final of the same utterance
+          // (the robot answers while it is speaking) is swallowed instead of
+          // re-firing the wake loop → double turn.
+          wakeTurnConsumed = true;
+          handleUtterance(t);
+        }
+      }, COMMAND_QUIET_MS);
+    }
+
     let wakeFired = false;
     let hermesHistory = [];
     let activeHermesProfile = 'root';   // 'fast' | 'root' — which Hermes profile served the last turn
@@ -2015,8 +2287,12 @@
       turnActive = true;
       showTranscript('');
       stopWakeLoop();
-      if (tail && tail.trim()) {           // "loona put a reminder" in one breath
-        setTimeout(() => handleUtterance(tail.trim()), 400);
+      const cmd = (tail || '').trim();
+      if (cmd) {
+        // The user said the command — don't interrupt them if they're still
+        // speaking: act once they go quiet or their final lands.
+        pendingCommandText = cmd;
+        resetCommandQuiet();
         return;
       }
       showTranscript('…');
@@ -2051,6 +2327,8 @@
 
     function endTurn() {
       console.log('[Turn] end (active=' + turnActive + ', pending=' + !!pendingWhen + ', sttPending=' + sttPending + ')');
+      if (commandQuietTimer) { clearTimeout(commandQuietTimer); commandQuietTimer = null; }
+      pendingCommandText = null;
       // The confirmation we just spoke pauses whatever it started playing
       // (TTS asks for exclusive audio focus). Resume now that we are quiet.
       if (resumeMediaAfterSpeech) {
@@ -2167,6 +2445,9 @@
             }, 15000);
           break;
         }
+        case 'todo':       call = runTodoAction(action); break;
+        case 'calendar':   call = Bridge.call('ha', { action: 'calendar', startDay: action.startDay || 0,
+                                                     days: action.days || 1, target: action.target || '' }, 15000); break;
         case 'brightness': call = Bridge.call('brightness', { value: action.value, op: action.op }); break;
         case 'volume':     call = Bridge.call('volume', { value: action.value, op: action.op, stream: action.stream }); break;
         case 'openApp': {
@@ -2267,6 +2548,10 @@
             : tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
         } else if (action.type === 'ha' && action.service === 'state') {
           line = PALBrain.haStateText(res, voiceLang());
+        } else if (action.type === 'todo') {
+          line = todoText(res, voiceLang());
+        } else if (action.type === 'calendar') {
+          line = calendarText(res, voiceLang());
         } else if (action._screenAware) {
           // Hermes already spoke its line inside runScreenAwareTask; card only.
           line = PALBrain.confirmText(action, Date.now(), voiceLang());
@@ -2343,6 +2628,105 @@
         console.warn('[HA] entity context unavailable:', e && e.error);
       }
       return haEntityCache.entities;
+    }
+
+    // ── Shopping list (Home Assistant todo) ────────────────────────
+    // "send" reads the items first so the notification carries the real list.
+    async function runTodoAction(action) {
+      const op = action.op || 'items';
+      if (op === 'add' || op === 'remove' || op === 'clear') {
+        return Bridge.call('ha', { action: 'todo', op: op, item: action.item || '',
+                                   target: action.target || '' }, 15000);
+      }
+      const r = await Bridge.call('ha', { action: 'todo', op: 'items', target: action.target || '' }, 15000);
+      if (op !== 'send') return r;
+      const el = String(voiceLang() || '').toLowerCase().startsWith('el');
+      const items = (r && r.items) || [];
+      const name = (r && r.name) || (el ? 'Λίστα' : 'List');
+      const body = items.length
+        ? items.map(x => '• ' + x).join('\n')
+        : (el ? 'Η λίστα είναι άδεια.' : 'The list is empty.');
+      // On-screen display too — the user sees the list while the robot reads it out.
+      showCard('list', body);
+      try {
+        await Bridge.call('ha', { action: 'notify', title: name, message: body, service: action.name || '' }, 15000);
+        r.sent = true;
+      } catch (e) {
+        r.sent = false;
+        r.sendError = (e && (e.error || e.message)) || 'notify failed';
+        console.warn('[HA] list notify failed:', r.sendError);
+      }
+      return r;
+    }
+
+    function todoText(res, lang) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      const items = (res && res.items) || [];
+      const n = res && res.count != null ? Number(res.count) : items.length;
+      const count = (k) => el ? k + (k === 1 ? ' πράγμα' : ' πράγματα') : k + (k === 1 ? ' item' : ' items');
+      const op = res && res.op;
+      if (op === 'add') {
+        return el ? 'Έβαλα ' + res.item + ' στη λίστα' + (n > 0 ? ' — έχει ' + count(n) : '') + '.'
+                  : 'Added ' + res.item + ' to the list' + (n > 0 ? ' — ' + count(n) : '') + '.';
+      }
+      if (op === 'remove') {
+        return el ? 'Έβγαλα ' + res.item + ' από τη λίστα' + (n >= 0 ? ' — μένουν ' + count(n) : '') + '.'
+                  : 'Took ' + res.item + ' off the list' + (n >= 0 ? ' — ' + count(n) + ' left' : '') + '.';
+      }
+      if (op === 'clear') {
+        return el ? 'Καθάρισα τη λίστα.' : 'Cleared the list.';
+      }
+      if (op === 'send' && res && res.sent) {
+        return el ? 'Σου έστειλα τη λίστα' + (n > 0 ? ' με ' + count(n) : '') + '.'
+                  : 'Sent you the list' + (n > 0 ? ' — ' + count(n) : '') + '.';
+      }
+      if (op === 'send' && res && res.sent === false) {
+        return el ? 'Δεν μπόρεσα να σου στείλω τη λίστα.' : "I couldn't send you the list.";
+      }
+      // read
+      if (!items.length) return el ? 'Η λίστα είναι άδεια.' : 'The list is empty.';
+      const shown = items.slice(0, 8);
+      const tail = items.length > shown.length
+        ? (el ? ' και άλλα ' + (items.length - shown.length) : ' and ' + (items.length - shown.length) + ' more')
+        : '';
+      return el ? 'Έχεις ' + count(items.length) + ': ' + shown.join(', ') + tail + '.'
+                : 'You have ' + count(items.length) + ': ' + shown.join(', ') + tail + '.';
+    }
+
+    function calendarText(res, lang) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      // "cancel the tomorrow meet" — HA 2026 has no calendar.delete_event
+      // service, so the robot reads the event and reports the limitation
+      // instead of pretending to cancel.
+      if (res && res.op === 'cancel') {
+        const note = el
+          ? 'Δεν μπορώ να το διαγράψω — οι ΗΑ δεν υποστηρίζουν διαγραφή. Το ραντεβού είναι: '
+          : 'I can\'t delete it — HA has no delete service. It is: ';
+        return note + calendarText({ ...res, op: null }, lang);
+      }
+      const startDay = res && res.startDay ? Number(res.startDay) : 0;
+      const days = res && res.days ? Number(res.days) : 1;
+      const when = startDay === 1 ? (el ? 'αύριο' : 'tomorrow')
+        : days > 1 ? (el ? 'αυτή την εβδομάδα' : 'this week')
+        : (el ? 'σήμερα' : 'today');
+      const events = (res && res.events) || [];
+      if (!events.length) return el ? 'Δεν έχεις τίποτα ' + when + '.'
+        : 'Nothing ' + (startDay === 1 || days > 1 ? when : 'on ' + when) + '.';
+      const fmt = (e) => {
+        const s = String(e.summary || '').trim() || (el ? 'εκδήλωση' : 'event');
+        if (e.allDay) return s;
+        const d = new Date(e.start);
+        if (isNaN(d.getTime())) return s;
+        return d.toLocaleTimeString(el ? 'el-GR' : [], { hour: '2-digit', minute: '2-digit', hour12: false }) + ' ' + s;
+      };
+      const shown = events.slice(0, 6).map(fmt);
+      const tail = events.length > shown.length
+        ? (el ? ' και άλλα ' + (events.length - shown.length) : ' and ' + (events.length - shown.length) + ' more')
+        : '';
+      const head = el
+        ? 'Έχεις ' + events.length + (events.length === 1 ? ' εκδήλωση ' : ' εκδηλώσεις ') + when + ': '
+        : 'You have ' + events.length + (events.length === 1 ? ' event ' : ' events ') + when + ': ';
+      return head + shown.join('; ') + tail + '.';
     }
 
     // Fetch the current screen (accessibility tree) so Hermes can see what's
@@ -2663,6 +3047,34 @@
           }
         });
     }
+    /* ── wake-loop heartbeat ──
+     * Native and JS each decide when the loop should run, and they can drift:
+     * a turn is torn down, the recognizer wedges, and JS still believes the
+     * loop is armed — so the wake word works once and then nothing. Ask the
+     * native side what is actually true and re-arm when it is dead. Skipped
+     * while music is playing (the loop is parked for the hotword on purpose)
+     * and mid-turn. */
+    let micBusyNoticeShown = false;
+    setInterval(() => {
+      if (!isNative() || !wakeEnabled || turnActive) return;
+      if (appState !== 'idle' && appState !== 'sleeping') return;
+      Bridge.call('sttState', {}, 4000).then(s => {
+        if (!s) return;
+        if (s.micBusy && !micBusyNoticeShown) {
+          micBusyNoticeShown = true;
+          showBanner('Microphone is busy — close the other app recording it');
+        }
+        if (s.media || s.turn) { wakeLoopOn = true; return; }   // parked on purpose
+        const quietFor = Number(s.callbacksAgo) || 0;
+        if (s.mode !== 'loop' || quietFor > 150000) {
+          console.warn('[WakeLoop] native session dead (mode=' + s.mode + ', silent=' +
+            Math.round(quietFor / 1000) + 's) — re-arming');
+          wakeLoopOn = false;
+          startWakeLoop();
+        }
+      }).catch(() => {});
+    }, 20000);
+
     function stopWakeLoop() {
       // Always tell the native side, even if JS thinks the loop is already
       // off: a stale `wakeLoopOn=true` here plus a stopped native session is
@@ -2676,7 +3088,13 @@
       if (ev.type === 'final') console.log('[STT] heard: ' + ev.text);
       if (ev.type === 'partial') {
         console.log('[STT] partial: ' + (ev.text || ''));
-        if (turnActive) showTranscript(ev.text || '');
+        if (turnActive) {
+          // The user is still speaking — refresh the command and keep waiting
+          // instead of answering in the middle of a sentence.
+          const t = (ev.text || '').trim();
+          if (pendingCommandText && t) { pendingCommandText = t; resetCommandQuiet(); }
+          showTranscript(ev.text || '');
+        }
         else if (wakeFired && appState === 'waking') {
           // Same utterance as the wake word — keep the tail so the command
           // isn't lost when the turn starts. Google sometimes drops the wake
@@ -2708,9 +3126,12 @@
         envelopeFallback = false;                    // real words are back
         if (appState === 'speaking') return;          // our own voice, ignore
         if (turnActive && (appState === 'listening' || appState === 'waking' || appState === 'thinking')) {
+          const t = pendingCommandText;
+          if (commandQuietTimer) { clearTimeout(commandQuietTimer); commandQuietTimer = null; }
+          pendingCommandText = null;
           // A turn driven by the collected tail already owns this utterance —
-          // its final must not fire the command a second time.
-          if (wakeTurnConsumed) { wakeTurnConsumed = false; return; }
+          // the user's final means they finished, so run the command now.
+          if (wakeTurnConsumed) { wakeTurnConsumed = false; if (t) handleUtterance(t); return; }
           handleUtterance(ev.text);
           return;
         }
@@ -2815,6 +3236,12 @@
         else if (++tries > 50) { clearInterval(t); console.warn('[Boot] native flag never arrived'); }
       }, 100);
     }
+    // Declared before the onNativeReady() call below: that call runs its
+    // callback synchronously when the native flag is already injected, and
+    // startSetupCheck() touches setupTimer from there. A `let` further down
+    // put it in its temporal dead zone and the ReferenceError aborted the rest
+    // of the boot script — wake loop never armed, mic stayed in browser mode.
+    let setupTimer = null;
     onNativeReady(() => {
       applyVoiceConfig();          // language + on-device privacy for STT/TTS
       applyUi();                   // face zoom, clock, kiosk, dimming, wake on/off
@@ -2831,7 +3258,6 @@
      * Phone control (accessibility) and the bubble over other apps used to be
      * enabled from a computer with adb. This asks for them from the phone and
      * disappears once both are on. */
-    let setupTimer = null;
     function startSetupCheck() {
       if (!isNative()) return;
       const chip = document.getElementById('setup-chip');

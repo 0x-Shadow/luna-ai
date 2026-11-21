@@ -236,10 +236,37 @@
     return null;
   }
 
+  // The name the user says when asking the shopping list to be sent:
+  // "στείλε μου τη λίστα στο Νίκος" / "send me the shopping list, nick".
+  // Maps the spoken name to the notify target of that person.
+  function spokenName(s) {
+    const t = String(s || '').toLowerCase();
+    const elNu = String.fromCharCode(0x3BD);       // Greek nu
+    const elKappa = String.fromCharCode(0x3BA);     // Greek kappa
+    const elIota = String.fromCharCode(0x3B9);      // Greek iota
+    const elIotaT = String.fromCharCode(0x3AF);     // Greek iota + tonos (ί)
+    for (const w of t.match(/[^\s,.;:!?()"'-]+/g) || []) {
+      if (w === 'nick' || w === 'nikos' || /^nik/.test(w) ||
+          w.startsWith(elNu + elIota + elKappa) || w.startsWith(elNu + elIotaT + elKappa)) return 'nick';
+    }
+    return null;
+  }
+
   // Greek command understanding (works offline, no model round-trip).
   function parseGreek(t, nowMs) {
     const s = String(t || '').toLowerCase();
     const now = nowMs == null ? Date.now() : nowMs;
+    // Smart matching for the list/calendar intents: the pattern runs on the
+    // utterance, then on a deaccented copy (users often speak without accent
+    // marks). fzm returns the match (capture groups included), fz tests.
+    const sF = deaccent(s);
+    const fzm = (rx) => {
+      const m = rx.exec(s);
+      if (m && m[0]) return m;
+      try { return new RegExp(deaccent(rx.source), rx.flags).exec(sF) || null; }
+      catch (e) { return null; }
+    };
+    const fz = (rx) => fzm(rx) !== null;
 
     if (/(τι ώρα|τι ωρα|ώρα είναι|ωρα ειναι|την ώρα)/.test(s)) return { type: 'time' };
     if (/(τι μέρα|τι μερα|ημερομηνία|ημερομηνια|τι ημερομηνία)/.test(s)) return { type: 'date' };
@@ -263,6 +290,15 @@
                target: tm ? tm[1].trim() : null };
     }
 
+    // ── Home Assistant: scripts and scenes (Greek) ──
+    // "τρέξε το σενάριο καληνύχτα", "βάλε τη σκηνή ταινία"
+    let sm = /(?:τρ[εέ]ξε|εκτ[εέ]λεσε|ξεκ[ίι]να|ενεργοπο[ίι]ησε)\s+(?:το\s+)?σεν[άα]ριο\s+(.+)$/.exec(s);
+    if (!sm) sm = /(?:τρ[εέ]ξε|εκτ[εέ]λεσε|ξεκ[ίι]να)\s+(?:το\s+)?(.+?)\s+σεν[άα]ριο/.exec(s);
+    if (sm) return { type: 'ha', domain: 'script', service: 'turn_on', target: sm[1].trim() };
+    sm = /(?:β[άα]λε|ενεργοπο[ίι]ησε|τρ[εέ]ξε)\s+(?:τη\s+|την\s+)?σκην[ήη]\s*(.+)?$/.exec(s);
+    if (sm) return { type: 'ha', domain: 'scene', service: 'turn_on',
+                     target: (sm[1] || '').replace(/\b(?:τη|την|τ[οηα])\b/g, '').trim() || null };
+
     // ── Home Assistant: climate / heating ──
     if (/(κλιματισμ|κλιματιστ|θερμοκρασ|θερμανσ|θέρμανσ)/.test(s)) {
       const num = /(\d{1,2})\s*(?:βαθμ|°|c\b)?/.exec(s);
@@ -272,6 +308,62 @@
       const off = /(σβ[ήη]σε|σβησε|κλε[ίι]σε|κλεισε|απενεργοποίησε|απενεργοποιησε)/.test(s);
       return { type: 'ha', domain: 'climate', service: off ? 'turn_off' : 'turn_on', target: null };
     }
+
+    // ── Home Assistant: shopping list + calendar ──
+    // Both sit before the play rules: "βάλε γάλα στη λίστα" used to be caught as
+    // "play γάλα", and "τι έχω αύριο" by nothing at all.
+    // "λούνα γύρισα" — back from the shop: tick off what was bought.
+    if (/(?:^|\s)γ[ύυ]ρισα(?:\s|$|[.!])/.test(s) || /(τελε[ίι]ωσα|τέλειωσα) τα ψ[ώω]νια/.test(s)) {
+      return { type: 'todo', op: 'clear', target: 'supermarket' };
+    }
+    if (fz(/(λ[ίι]στα|ψ[ωώ]νια|ψωνια)/) || fz(/(σ[οούυ][ύυ]?περ|σουπερμαρκετ)/)) {
+      const tgt = fz(/(σ[οούυ][ύυ]?περ|σουπερμαρκετ)/) ? 'supermarket' : null;
+      if (fz(/(π[άα]ω|πάμε|παμε)\s+(?:στο\s+|στον\s+)?(?:σ[οούυ][ύυ]?περ|σουπερμαρκετ|μαγαζ[ίι])|π[άα]ω για ψ[ώω]νια/)) {
+        return { type: 'todo', op: 'send', target: 'supermarket' };
+      }
+      if (fz(/(στ[εέ][ίι]λε|στ[άα]λ[εε]|θ[έε]λω τη λ[ίι]στα|δ[ώω]σε μου τη λ[ίι]στα)/)) {
+        const nm = spokenName(s);
+        return nm ? { type: 'todo', op: 'send', target: tgt, name: nm }
+          : { type: 'todo', op: 'send', target: tgt };
+      }
+      let lm = fzm(/(?:αг[όо]р[άа]σ[ее]|β[άα]λε|πρ[όο]σθεσε|προσθεσε|σημε[ίι]ωσε|σημειωσε|γρ[άα]ψε)\s+(.+)\s+(?:στ(?:η|ην|ο)|σε|σ')\s*(?:την?\s+|το\s+)?(?:λ[ίι]στα|ψ[ώω]νια)/);
+      if (lm) {
+        const item = lm[1].replace(/^(?:το|τη|την|ένα|ενα|έναν)\s+/, '').replace(/\s+/g, ' ').trim();
+        if (item) return { type: 'todo', op: 'add', item: item, target: tgt };
+      }
+      lm = fzm(/(?:βγ[άα]λε|σβ[ήη]σε|σβησε|αφ[άα]ιρεσε|αφαίρεσε|δι[άα]γραψε|διαγραψε)\s+(.+?)\s+(?:απ[οό]\s+)?(?:την?\s+)?(?:λ[ίι]στα|ψ[ώω]νια)/);
+      if (lm) {
+        const item = lm[1].replace(/^(?:το|τη|την)\s+/, '').trim();
+        if (item) return { type: 'todo', op: 'remove', item: item, target: tgt };
+      }
+      if (fz(/(καθ[άα]ρισε|[άα]δειασε|αδειασε|γ[ύυ]ρισα|τελε[ίι]ωσα|τελος|τέλος|τέλειωσα)/)) {
+        return { type: 'todo', op: 'clear', target: tgt };
+      }
+      return { type: 'todo', op: 'items', target: tgt };
+    }
+
+
+
+
+
+    // "cancel the tomorrow meet" — cancel an upcoming calendar event.
+    // (HA 2026 calendar services: create_event + get_events — no delete; the
+    // phone reads the event and reports it honestly instead of pretending to cancel.)
+    if (fz(new RegExp("(ακ[ύυ]ρωσε|ακυρωσε|σβ[ήη]σε|σβησε|δι[άα]γραψε|διαγραψε)" + '|cancel|delete|remove|\u03b1\u043a[\u03c9\u03ce\u03bf\u03b5]*\u03c1\u03c9\u03c3\u03b5|\u03c3\u03b2[\u03ae\u03b7]\u03c3\u03b5|\u03c3\u03b2\u03b7\u03c3\u03b5|\u03c3\u03b2\u03c3\u03b5|\u03b4\u03b9[\u03ac\u03b1]\u03b3\u03c1\u03b1[\u03c8\u03c3]\u03b5|\u03b4\u03b9\u03b1\u03b3\u03c1\u03b1\u03c8\u03b5'))) {
+      const dayM = fz(new RegExp("α[ύυ]ριο|αυριο")) || fz(/tomorrow/);
+      return { type: 'calendar', op: 'cancel', target: null, startDay: dayM ? 1 : 0, days: 1 };
+    }
+
+    if (fz(/(ραντεβ[οούυ]|ραντεβου|ημερολ[όο]γιο|ημερολογιο|πρ[όο]γραμμα|προγραμμα|υποχρε[ώω]σεις|υποχρεωσεις)/) ||
+        (fz(/(τι [έε]χω|τι εχω|τι υπ[άα]ρχει|τι υπαρχει|[έε]χω τ[ίι]ποτα|[έε]χω κ[άα]τι|χω τ[ίι]ποτα|χω κ[άα]τι)/) &&
+         fz(/(α[ύυ]ριο|αυριο|σ[ήη]μερα|σημερα|εβδομ[άα]δα|εβδομαδα|δευτ[έε]ρα|τριτη|τρίτη|τετ[άα]ρτη|πεμπτη|πέμπτη|παρασκευη|παρασκευή|σαββατο|σάββατο|κυριακη|κυριακή)/))) {
+      const tomorrow = fzm(/α[ύυ]ριο|αυριο/) !== null;
+      const week = fz(/(εβδομ[άα]δα|εβδομαδα|επόμενες|επομενες)/);
+      const rcCancel = fz(new RegExp("(ακ[ύυ]ρωσε|ακυρωσε|σβ[ήη]σε|σβησε|δι[άα]γραψε|διαγραψε)" + '|cancel|delete|remove'));
+      if (rcCancel) return { type: 'calendar', op: 'cancel', target: null, startDay: tomorrow ? 1 : 0, days: 1 };
+            return { type: 'calendar', startDay: tomorrow ? 1 : 0, days: week ? 7 : 1 };
+    }
+
 
     m = /(?:[έε]νταση|ενταση)\s*(?:στο|σε|στο\s+)?(\d{1,3})\s*%?/.exec(s);
     if (m) return { type: 'volume', value: Math.min(100, parseInt(m[1], 10)) / 100 };
@@ -358,6 +450,16 @@
     const s = t.toLowerCase();
     if (!s) return null;
     const now = nowMs == null ? Date.now() : nowMs;
+    // Fuzzy helpers for the English rules (the Greek rules have their own
+    // versions inside parseGreek): patterns run on the utterance, then on a
+    // deaccented copy (users often speak without accent marks).
+    const sF = deaccent(s);
+    const fzm = (rx) => {
+      const m = rx.exec(s);
+      if (m && m[0]) return m;
+      try { return new RegExp(deaccent(rx.source), rx.flags).exec(sF) || null; }
+      catch (e) { return null; }
+    };
 
     // Greek input goes to the Greek rules first, then falls through to English
     if (/[\u0370-\u03ff\u1f00-\u1fff]/.test(t)) {
@@ -407,6 +509,54 @@
       const onOff = /\boff\b/.test(s) ? 'turn_off' : 'turn_on';
       return { type: 'ha', domain: 'light', service: onOff,
                target: (m[1] || '').replace(/\b(?:the|in|at|of)\b/g, '').trim() || null };
+    }
+
+    // ── Home Assistant: scripts and scenes ──
+    // "run the goodnight script", "activate the movie scene"
+    m = /\b(?:run|start|trigger|execute|activate)\s+(?:the\s+)?script\s+(.+)$/.exec(s);
+    if (!m) m = /\b(?:run|start|trigger|execute|activate)\s+(?:the\s+)?(.+?)\s+script\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'script', service: 'turn_on', target: m[1].trim() };
+    m = /\b(?:activate|run|start|trigger|set)\s+(?:the\s+)?scene\s+(.+)$/.exec(s);
+    if (!m) m = /\b(?:activate|run|start|trigger|set)\s+(?:the\s+)?(.+?)\s+scene\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'scene', service: 'turn_on', target: m[1].trim() };
+
+    // ── Home Assistant: fans, covers, locks, named switches ──
+    // A switch is only recognised by its noun ("the coffee machine switch"), so
+    // "άνοιξε το Spotify" and "open the camera" still reach their own rules.
+    m = /\b(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:(.+?)\s+)?(?:fan)\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'fan', service: m[1] === 'on' ? 'turn_on' : 'turn_off',
+                    target: (m[2] || '').trim() || null };
+    m = /\b(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:(.+?)\s+)?(?:switch|plug|socket|outlet)\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'switch', service: m[1] === 'on' ? 'turn_on' : 'turn_off',
+                    target: (m[2] || '').trim() || null };
+    m = /\b(?:open|close|shut)\s+(?:the\s+)?(?:(.+?)\s+)?(?:blinds|curtains|shutters|garage|gate)\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'cover', service: /^(open)$/.test(m[0].split(/\s+/)[0]) ? 'open_cover' : 'close_cover',
+                    target: (m[1] || '').trim() || null };
+    m = /\b(lock|unlock)\s+(?:the\s+)?(?:(.+?)\s+)?(?:door|lock)\b/.exec(s);
+    if (m) return { type: 'ha', domain: 'lock', service: m[1] === 'lock' ? 'lock' : 'unlock',
+                    target: (m[2] || '').trim() || null };
+
+    // ── Home Assistant: shopping list + calendar (English) ──
+    if (/\b(list|shopping list|groceries|supermarket)\b/.test(s) || /\b(going|off) to (the )?(supermarket|shop)\b/.test(s)) {
+      const tgt = /\bsupermarket\b/.test(s) ? 'supermarket' : null;
+      if (/\b(going|off) to (the )?(supermarket|shop)\b/.test(s) || /\bsend\b.*\b(list|it)\b/.test(s) || /\bsend me the list\b/.test(s)) {
+        const nm = spokenName(s);
+        return nm ? { type: 'todo', op: 'send', target: tgt, name: nm }
+          : { type: 'todo', op: 'send', target: tgt };
+      }
+      m = fzm(/\b(?:add|put|write)\s+(.+)\s+(?:to|on)\s+(?:the\s+|my\s+)?(?:list|shopping list)\b/);
+      if (m) return { type: 'todo', op: 'add', item: m[1].trim(), target: tgt };
+      m = /\b(?:remove|delete|take)\s+(.+?)\s+(?:off|out of|from)\s+(?:the\s+|my\s+)?(?:list|shopping list)\b/.exec(s);
+      if (m) return { type: 'todo', op: 'remove', item: m[1].trim(), target: tgt };
+      if (/\b(clear|empty|wipe|clean)\b.*\b(list)\b/.test(s)) return { type: 'todo', op: 'clear', target: tgt };
+      return { type: 'todo', op: 'items', target: tgt };
+    }
+
+    if (/\b(calendar|schedule|appointments?)\b/.test(s) ||
+        (/\b(what|anything|do i have)\b/.test(s) && /\b(today|tomorrow|this week|on (monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/.test(s))) {
+      const tomorrow = /\btomorrow\b/.test(s);
+      const week = /\b(week|next few days)\b/.test(s);
+      return { type: 'calendar', startDay: tomorrow ? 1 : 0, days: week ? 7 : 1 };
     }
 
     // ── Home Assistant: climate ──
@@ -623,8 +773,17 @@
 
   /* ── spoken confirmations ──────────────────────────────────────── */
 
+  // Domains a spoken command may drive. Mirrors PalBridge.HA_ALLOWED_DOMAINS:
+  // homeassistant (restart), shell_command, python_script, hassio are never
+  // reachable, so a model reply can't turn into an admin action.
+  const HA_DOMAINS = ['light', 'switch', 'climate', 'cover', 'fan', 'media_player',
+                      'lock', 'scene', 'script', 'input_boolean', 'vacuum'];
+
   // Home Assistant confirmations (entity target is echoed back if given).
   const HA_DOMAIN = {
+    script:   { gr: 'σενάριο', en: 'script' },
+    scene:    { gr: 'σκηνή',   en: 'scene' },
+    lock:     { gr: 'κλειδαριά', en: 'lock' },
     light:    { gr: 'φώτα',    en: 'lights' },
     climate:  { gr: 'κλιματισμός', en: 'heating' },
     switch:   { gr: 'συσκευή', en: 'device' },
@@ -636,7 +795,14 @@
   function haConfirm(a) {
     const d = HA_DOMAIN[a.domain] || { en: a.domain || 'device' };
     const where = a.target ? ' in ' + a.target : '';
+    if (a.domain === 'script' || a.domain === 'scene') {
+      return 'Running the ' + d.en + (a.target ? ' ' + a.target : '') + '.';
+    }
     switch (a.service) {
+      case 'lock':       return 'Locking the ' + d.en + where + '.';
+      case 'unlock':     return 'Unlocking the ' + d.en + where + '.';
+      case 'open_cover': return 'Opening the ' + d.en + where + '.';
+      case 'close_cover':return 'Closing the ' + d.en + where + '.';
       case 'turn_on':    return 'Turning on the ' + d.en + where + '.';
       case 'turn_off':   return 'Turning off the ' + d.en + where + '.';
       case 'set_temperature': return 'Temperature set to ' + a.value + ' degrees.';
@@ -649,7 +815,14 @@
   function haConfirmGr(a) {
     const d = HA_DOMAIN[a.domain] || { gr: a.domain || 'συσκευή' };
     const where = a.target ? ' στο ' + a.target : '';
+    if (a.domain === 'script' || a.domain === 'scene') {
+      return 'Τρέχω το ' + d.gr + (a.target ? ' ' + a.target : '') + '.';
+    }
     switch (a.service) {
+      case 'lock':       return 'Κλειδώνω την ' + d.gr + where + '.';
+      case 'unlock':     return 'Ξεκλειδώνω την ' + d.gr + where + '.';
+      case 'open_cover': return 'Ανοίγω την ' + d.gr + where + '.';
+      case 'close_cover':return 'Κλείνω την ' + d.gr + where + '.';
       case 'turn_on':    return a.domain === 'light' ? 'Άνοιξα τα φώτα' + where + '.' : 'Ενεργοποίησα τον ' + d.gr + where + '.';
       case 'turn_off':   return a.domain === 'light' ? 'Έκλεισα τα φώτα' + where + '.' : 'Απενεργοποίησα τον ' + d.gr + where + '.';
       case 'set_temperature': return 'Η θερμοκρασία στους ' + a.value + ' βαθμούς.';
@@ -692,6 +865,18 @@
       case 'timer':    return 'Χρονόμετρο για ' + durGr(action.ms) + '.';
       case 'torch':    return action.on ? 'Ο φακός άνοιξε.' : 'Ο φακός έκλεισε.';
       case 'ha':       return haConfirmGr(action);
+      case 'todo': {
+        const listName = action.target === 'supermarket' ? ' στη λίστα του σούπερ μάρκετ' : ' στη λίστα';
+        if (action.op === 'add') return sentence('Βάζω ' + (action.item || '') + listName);
+        if (action.op === 'remove') return sentence('Βγάζω ' + (action.item || '') + listName);
+        if (action.op === 'clear') return 'Καθαρίζω τη λίστα.';
+        if (action.op === 'send') return action.name ? 'Σου στέλνω τη λίστα στο ' + cap(action.name) + '.'
+          : 'Σου στέλνω τη λίστα.';
+        return 'Διαβάζω τη λίστα' + (action.target === 'supermarket' ? ' του σούπερ μάρκετ' : '') + '.';
+      }
+      case 'calendar': return action.startDay === 1 ? 'Κοιτάζω το πρόγραμμα για αύριο.'
+        : action.days > 1 ? 'Κοιτάζω το πρόγραμμα της εβδομάδας.'
+        : 'Κοιτάζω το πρόγραμμα για σήμερα.';
       case 'brightness': return action.op === 'up' ? 'Φωτεινότητα πάνω.' :
         action.op === 'down' ? 'Φωτεινότητα κάτω.' :
         'Φωτεινότητα στο ' + Math.round(action.value * 100) + ' τοις εκατό.';
@@ -742,6 +927,18 @@
       case 'timer':    return 'Timer started for ' + friendlyDuration(action.ms) + '.';
       case 'torch':    return action.on ? 'Flashlight on.' : 'Flashlight off.';
       case 'ha':       return haConfirm(action);
+      case 'todo': {
+        const listName = action.target === 'supermarket' ? ' on the supermarket list' : ' to the list';
+        if (action.op === 'add') return 'Adding ' + (action.item || '') + listName + '.';
+        if (action.op === 'remove') return 'Taking ' + (action.item || '') + ' off the list.';
+        if (action.op === 'clear') return 'Clearing the list.';
+        if (action.op === 'send') return action.name ? 'Sending it to ' + action.name + '.'
+          : 'Sending you the list.';
+        return 'Reading your list.';
+      }
+      case 'calendar': return action.startDay === 1 ? 'Checking tomorrow\'s schedule.'
+        : action.days > 1 ? 'Checking this week\'s schedule.'
+        : 'Checking today\'s schedule.';
       case 'brightness': return action.op === 'up' ? 'Brightness up.' :
         action.op === 'down' ? 'Brightness down.' :
         'Brightness set to ' + Math.round(action.value * 100) + ' percent.';
@@ -801,8 +998,11 @@
     '  reminder|alarm: {title, when}   when = "in 10 minutes", "at 7:30 pm", "tomorrow at 9"',
     '  timer: {minutes|seconds}',
     '  torch: {on:true|false}',
-    '  ha: {domain:"light"|"climate"|"switch"|"cover", service:"turn_on"|"turn_off"|"set_temperature", target:"room or device name"|null, value:degrees}',
+    '  ha: {domain:"light"|"switch"|"climate"|"cover"|"fan"|"media_player"|"lock"|"scene"|"script", service:"turn_on"|"turn_off"|"set_temperature"|"open_cover"|"close_cover"|"lock"|"unlock", target:"room or device name"|null, value:degrees}',
+    'Only those domains are callable; other Home Assistant services are refused.',
     '  ha state: {action:"state", target:"room or device name"|null}   (read-only: asks the current state)',
+    '  todo: {op:"add"|"items"|"remove"|"clear"|"send", item:"milk", target:"supermarket"|null}  (Home Assistant shopping list; send = push the list to their phone)',
+    '  calendar: {startDay:0|1, days:1}   (read their Home Assistant calendar; startDay 1 = tomorrow)',
     '  volume: {level:0-100} or {op:"up"|"down"|"mute"}',
     '  brightness: {level:0-100} or {op:"up"|"down"}',
     '  openApp: {query}      search: {query}      youtube: {query}',
@@ -833,7 +1033,8 @@
   // Keep the domains a person actually commands; cap so the prompt stays sane.
   function haPrompt(entities) {
     const KEEP = { light: 1, switch: 1, climate: 1, cover: 1, fan: 1,
-                   media_player: 1, lock: 1, sensor: 1, binary_sensor: 1 };
+                   media_player: 1, lock: 1, script: 1, scene: 1, input_boolean: 1,
+                   vacuum: 1, sensor: 1, binary_sensor: 1, todo: 1, calendar: 1 };
     return (entities || []).filter(e => e && KEEP[e.domain])
       .slice(0, 100)
       .map(e => e.name + ' (' + e.domain + ') = ' + e.state)
@@ -923,15 +1124,45 @@
         return { type: 'timer', ms: ms, label: cap(String(a.title || 'Timer')) };
       }
       case 'torch': return { type: 'torch', on: a.on !== false };
+      case 'todo': {
+        const op = String(a.op || a.action || 'items').toLowerCase();
+        const out = { type: 'todo', op: ['add', 'items', 'remove', 'clear', 'send'].includes(op) ? op : 'items',
+                      target: a.target ? String(a.target) : null };
+        const item = String(a.item || a.text || a.message || '').trim();
+        if (item) out.item = item;
+        return out;
+      }
+      case 'calendar': return { type: 'calendar', startDay: Number(a.startDay || 0) || 0,
+                                days: Number(a.days || 1) || 1,
+                                target: a.target ? String(a.target) : null };
       case 'ha': {
+        const dom = String(a.domain || 'light').toLowerCase().trim();
+        // todo/add_item etc. arrive as an ha call from some models — route it to
+        // the list action so the words survive.
+        if (dom === 'todo') {
+          const s0 = String(a.service || '').toLowerCase();
+          const op = /add/.test(s0) ? 'add' : /remove_item|delete/.test(s0) ? 'remove'
+            : /remove_completed|clear/.test(s0) ? 'clear' : 'items';
+          const out = { type: 'todo', op: op, target: a.target ? String(a.target) : null };
+          if (a.item) out.item = String(a.item);
+          return out;
+        }
+        // Unknown domains are dropped rather than attempted: HA_ALLOWED_DOMAINS
+        // keeps shell_command/restart-style services out of reach.
+        if (!HA_DOMAINS.includes(dom)) return null;
         if (String(a.action || a.service || '').toLowerCase() === 'state') {
-          return { type: 'ha', domain: String(a.domain || 'light'), service: 'state',
+          return { type: 'ha', domain: dom, service: 'state',
                    target: a.target ? String(a.target) : null };
         }
-        const svc = String(a.service || (a.on === false ? 'turn_off' : 'turn_on'));
-        const out = { type: 'ha', domain: String(a.domain || 'light'), service: svc,
+        const svc = String(a.service || (a.on === false ? 'turn_off' : 'turn_on')).toLowerCase().trim();
+        if (!/^[a-z0-9_]{1,64}$/.test(svc)) return null;
+        const out = { type: 'ha', domain: dom, service: svc,
                       target: a.target ? String(a.target) : null };
         if (svc === 'set_temperature') out.value = Number(a.value);
+        // todo/add_item and notify need the words, not just the entity.
+        if (a.item) out.item = String(a.item);
+        if (a.message) out.message = String(a.message);
+        if (a.title) out.title = String(a.title);
         return out;
       }
       case 'volume':
@@ -996,6 +1227,11 @@
     if (/banned/i.test(e)) return el
       ? 'Το Home Assistant με έκλεισε για λίγο — ξεμπλόκαρέ το.'
       : 'Home Assistant blocked this phone for a while.';
+    if (/not allowed to call/i.test(e)) return el
+      ? 'Αυτό δεν επιτρέπεται να το κάνω στο Home Assistant.'
+      : "I'm not allowed to do that in Home Assistant.";
+    if (/no calendar/i.test(e)) return el ? 'Δεν έχω ημερολόγιο στο Home Assistant — πρόσθεσε ένα.' : 'There is no calendar in Home Assistant — add one first.';
+    if (/no shopping list|no todo matched/i.test(e)) return el ? 'Δεν βρήκα αυτή τη λίστα.' : "I couldn't find that list.";
     if (/no \w+ matched/i.test(e)) return el ? 'Δεν βρήκα αυτή τη συσκευα.' : "I couldn't find that device.";
     if (/not signed in/i.test(e)) return el ? 'Χρειάζεται σύνδεση στο Home Assistant.' : 'Home Assistant sign-in needed.';
     if (/not configured/i.test(e)) return el ? 'Δεν έχω ρυθμιστεί στο Home Assistant.' : "Home Assistant isn't set up yet.";
@@ -1033,3 +1269,5 @@
     DEFAULT_CONFIG, buildRequest, haPrompt, parseReply, splitAction, normalizeAction, askWhenText, spokenError, haStateText, screenPrompt
   };
 }));
+
+

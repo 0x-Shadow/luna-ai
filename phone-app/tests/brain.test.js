@@ -322,5 +322,81 @@ eq('normalize runTask', B.normalizeAction({ type: 'runTask', steps: [
 ok('confirmText runTask en', /Running \d+ app steps/.test(B.confirmText({ type: 'runTask', steps: [{action:'tap',target:'X'}] }, NOW, 'en-US')));
 ok('confirmText runTask gr', /Βάζω \d+ βήματα/.test(B.confirmText({ type: 'runTask', steps: [{action:'tap',target:'X'}] }, NOW, 'el-GR')));
 
+/* ── shopping list + calendar (Home Assistant) ────────────────── */
+eq('el: add to list', B.parseIntent('λούνα βάλε γάλα στη λίστα'),
+  { type: 'todo', op: 'add', item: 'γάλα', target: null });
+eq('el: list read', B.parseIntent('λούνα τι έχω στη λίστα'),
+  { type: 'todo', op: 'items', target: null });
+eq('el: remove from list', B.parseIntent('λούνα σβήσε το γάλα από τη λίστα'),
+  { type: 'todo', op: 'remove', item: 'γάλα', target: null });
+eq('el: going to the supermarket sends the list', B.parseIntent('λούνα πάω σούπερ μάρκετ'),
+  { type: 'todo', op: 'send', target: 'supermarket' });
+eq('el: send the list', B.parseIntent('λούνα στείλε μου τη λίστα'),
+  { type: 'todo', op: 'send', target: null });
+
+eq('el: send the list says nick', B.parseIntent("λούνα στείλε μου τη λίστα" + ' nick'),
+  { type: 'todo', op: 'send', target: null, name: 'nick' });
+eq('el: send the list fuzzy (deaccented)', B.parseIntent("λουνα στειλε μου τη λιστα"),
+  { type: 'todo', op: 'send', target: null });
+eq('el: send the list says nick', B.parseIntent('λούνα στείλε μου τη λίστα στο νίκος'),
+  { type: 'todo', op: 'send', target: null, name: 'nick' });
+eq('el: send the list with inline name', B.parseIntent('λούνα στείλε μου τη λίστα, nick'),
+  { type: 'todo', op: 'send', target: null, name: 'nick' });
+eq('en: send the shopping list to nick', B.parseIntent('send me the shopping list to nick'),
+  { type: 'todo', op: 'send', target: null, name: 'nick' });
+eq('en: send the shopping list (no name)', B.parseIntent('send me the shopping list'),
+  { type: 'todo', op: 'send', target: null });
+
+eq('el: back from shopping clears it', B.parseIntent('λούνα γύρισα'),
+  { type: 'todo', op: 'clear', target: 'supermarket' });
+eq('en: add to list', B.parseIntent('add milk to my list'),
+  { type: 'todo', op: 'add', item: 'milk', target: null });
+eq('en: remove from list', B.parseIntent('remove milk from the list'),
+  { type: 'todo', op: 'remove', item: 'milk', target: null });
+eq('el: calendar tomorrow', B.parseIntent('λούνα τι έχω αύριο'),
+  { type: 'calendar', startDay: 1, days: 1 });
+eq('el: calendar week', B.parseIntent('λούνα τι έχω αυτή την εβδομάδα'),
+  { type: 'calendar', startDay: 0, days: 7 });
+eq('en: calendar tomorrow', B.parseIntent('what do I have tomorrow'),
+  { type: 'calendar', startDay: 1, days: 1 });
+ok('list rules leave music alone', B.parseIntent('λούνα βάλε μουσική').type === 'music');
+eq('normalize model todo action', B.normalizeAction({ type: 'todo', op: 'add', item: 'ψωμί' }, NOW),
+  { type: 'todo', op: 'add', target: null, item: 'ψωμί' });
+eq('normalize model calendar action', B.normalizeAction({ type: 'calendar', days: 7 }, NOW),
+  { type: 'calendar', startDay: 0, days: 7, target: null });
+eq('ha todo call becomes a list action', B.normalizeAction(
+  { type: 'ha', domain: 'todo', service: 'add_item', target: 'shopping list', item: 'γάλα' }, NOW),
+  { type: 'todo', op: 'add', target: 'shopping list', item: 'γάλα' });
+
+/* ── device domains + safe allow-list ─────────────────────────── */
+eq('el: run a script', B.parseIntent('λούνα τρέξε το σενάριο καληνύχτα'),
+  { type: 'ha', domain: 'script', service: 'turn_on', target: 'καληνύχτα' });
+eq('el: set a scene', B.parseIntent('λούνα βάλε τη σκηνή ταινία'),
+  { type: 'ha', domain: 'scene', service: 'turn_on', target: 'ταινία' });
+eq('en: run a script', B.parseIntent('run the goodnight script'),
+  { type: 'ha', domain: 'script', service: 'turn_on', target: 'goodnight' });
+eq('en: activate a scene', B.parseIntent('activate the movie scene'),
+  { type: 'ha', domain: 'scene', service: 'turn_on', target: 'movie' });
+eq('en: fan on', B.parseIntent('turn on the bedroom fan'),
+  { type: 'ha', domain: 'fan', service: 'turn_on', target: 'bedroom' });
+eq('en: named switch', B.parseIntent('turn off the coffee machine switch'),
+  { type: 'ha', domain: 'switch', service: 'turn_off', target: 'coffee machine' });
+eq('en: open the blinds', B.parseIntent('open the kitchen blinds'),
+  { type: 'ha', domain: 'cover', service: 'open_cover', target: 'kitchen' });
+eq('en: lock the door', B.parseIntent('lock the front door'),
+  { type: 'ha', domain: 'lock', service: 'lock', target: 'front' });
+eq('normalize keeps an allowed domain', B.normalizeAction({ type: 'ha', domain: 'script', service: 'turn_on', target: 'x' }, NOW),
+  { type: 'ha', domain: 'script', service: 'turn_on', target: 'x' });
+ok('normalize drops shell_command', B.normalizeAction({ type: 'ha', domain: 'shell_command', service: 'reboot' }, NOW) === null);
+ok('normalize drops homeassistant restart', B.normalizeAction(
+  { type: 'ha', domain: 'homeassistant', service: 'restart' }, NOW) === null);
+ok('normalize rejects a service path', B.normalizeAction(
+  { type: 'ha', domain: 'light', service: 'turn_on/../../x' }, NOW) === null);
+ok('script confirmation en', /Running the script goodnight/.test(
+  B.confirmText({ type: 'ha', domain: 'script', service: 'turn_on', target: 'goodnight' }, NOW, 'en-US')));
+ok('script confirmation gr', /Τρέχω το σενάριο goodnight/.test(
+  B.confirmText({ type: 'ha', domain: 'script', service: 'turn_on', target: 'goodnight' }, NOW, 'el-GR')));
+ok('refusal is spoken', /not allowed/i.test(B.spokenError('not allowed to call shell_command services', 'en-US')));
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

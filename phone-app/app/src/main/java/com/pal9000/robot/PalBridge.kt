@@ -69,6 +69,16 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     companion object {
         private const val TAG = "PAL9000"
+
+        /** Home Assistant domains voice/panel commands may call. Deliberately
+         *  excludes homeassistant (restart), shell_command, python_script,
+         *  hassio, recorder and the other admin surfaces. */
+        private val HA_ALLOWED_DOMAINS = setOf(
+            "light", "switch", "climate", "cover", "fan", "media_player",
+            "lock", "scene", "script", "input_boolean", "vacuum"
+        )
+        private val HA_SERVICE_RE = Regex("^[a-z0-9_]{1,64}$")
+
         const val EXTRA_ID = "id"
         const val EXTRA_KIND = "kind"       // reminder | alarm | timer
         const val EXTRA_TITLE = "title"
@@ -102,6 +112,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    @Volatile private var ttsLocaleOk = false
     private var ttsInitAttempts = 0
     private var ttsQueue: MutableList<Pair<String, String>> = mutableListOf()
 
@@ -159,6 +170,18 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     resolve(requestId, r != null, JSONObject().put("result", r ?: "").toString())
                 }
                 "stopSpeak" -> { stopSpeak(); resolve(requestId, true, "{}") }
+                // Honest view of the wake loop, for the page's heartbeat: the
+                // JS can think the loop is armed while the native session is
+                // dead (turn torn down, recognizer wedged). Without this the
+                // wake word works once and then goes quiet.
+                "sttState" -> resolve(requestId, true, JSONObject()
+                    .put("mode", listenMode)
+                    .put("recognizer", speech != null)
+                    .put("callbacksAgo", System.currentTimeMillis() - lastCallbackAt)
+                    .put("media", externalMediaPlaying())
+                    .put("micBusy", looksMicStarved())
+                    .put("turn", capturing)
+                    .toString())
                 "reminder", "alarm", "timer" -> schedule(requestId, method, payload)
                 "cancel" -> cancel(requestId, payload)
                 "torch" -> torch(requestId, payload)
@@ -612,24 +635,25 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     private fun applyTtsLocale() {
         val t = tts ?: return
         val loc = Locale.forLanguageTag(lang)
+        // Pick a Greek voice when the engine ships one: some engines report
+        // setLanguage(el) unsupported (Google after a data update, Samsung's
+        // "missing data" quirk) while still having a Greek voice installed.
+        val greekVoice = try {
+            (t.voices ?: emptySet()).firstOrNull {
+                it.locale.toLanguageTag().lowercase().startsWith("el")
+            }
+        } catch (e: Exception) { null }
         var res = try { t.setLanguage(loc) } catch (e: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
         var ok = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-        if (ok) {
-            // Make sure the chosen voice really is the requested language:
-            // Samsung's engine reports -2 for Greek, Google's has it.
-            val want = lang.lowercase().take(2)
-            val voice = try {
-                (t.voices ?: emptySet()).firstOrNull {
-                    it.locale.toLanguageTag().lowercase().take(2) == want
-                }
-            } catch (e: Exception) { null }
-            if (voice != null) {
-                try { t.voice = voice } catch (e: Exception) { /* ignore */ }
-                res = try { t.setLanguage(voice.locale) } catch (e: Exception) { res }
+        if (greekVoice != null) {
+            try { t.voice = greekVoice } catch (e: Exception) { /* ignore */ }
+            if (!ok) {
+                res = try { t.setLanguage(greekVoice.locale) } catch (e: Exception) { res }
                 ok = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
             }
         }
         Log.d(TAG, "[TTS] engine=$ttsEngine setLanguage($lang) → $res (ok=$ok, voice=${ttsLangCode()})")
+        ttsLocaleOk = ok
         if (!ok && ttsEngine != null) {
             // Google engine has no voice data for this language → try the
             // system default engine before giving up (and vice versa).
@@ -647,6 +671,31 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             .put("ok", ok)
             .put("lang", lang)
             .put("engine", ttsEngine ?: ""))
+    }
+
+    /** Greek → Latin transliteration for the no-Greek-voice fallback. */
+    private val GREEK_TO_LATIN = mapOf(
+        'α' to "a", 'ά' to "a", 'β' to "v", 'γ' to "g", 'δ' to "d", 'ε' to "e",
+        'έ' to "e", 'ζ' to "z", 'η' to "i", 'ή' to "i", 'θ' to "th", 'ι' to "i",
+        'ί' to "i", 'ϊ' to "i", 'ΐ' to "i", 'κ' to "k", 'λ' to "l", 'μ' to "m",
+        'ν' to "n", 'ξ' to "ks", 'ο' to "o", 'ό' to "o", 'π' to "p", 'ρ' to "r",
+        'σ' to "s", 'ς' to "s", 'τ' to "t", 'υ' to "y", 'ύ' to "y", 'ϋ' to "y",
+        'φ' to "f", 'χ' to "h", 'ψ' to "ps", 'ω' to "o", 'ώ' to "o")
+
+    private fun isGreekLetter(c: Char): Boolean {
+        val l = c.lowercaseChar().code
+        return l in 0x0370..0x03FF || l in 0x1F00..0x1FFF
+    }
+
+    private fun greekToLatin(s: String): String = buildString(s.length * 2) {
+        for (ch in s) {
+            val v = GREEK_TO_LATIN[ch.lowercaseChar()]
+            append(when {
+                v == null -> ch
+                ch.isUpperCase() -> v.replaceFirstChar { it.uppercaseChar() }
+                else -> v
+            })
+        }
     }
 
     /** Which TTS languages this engine can actually speak. */
@@ -688,7 +737,26 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             val bypass = gateBypass
             gateBypass = false
             if (listenMode == "loop" && !bypass) {
-                if (mediaPlaying()) musicBeforeLoop = true
+                if (mediaPlaying() && !externalMediaPlaying())
+                    Log.d(TAG, "[STT] music stream busy with our own TTS — not parking")
+                // One isMusicActive() reading is not enough: a notification, a
+                // screenshot shutter or any short system sound also lights up
+                // STREAM_MUSIC for a moment. Latching on that parked the loop
+                // and pressed play into the last media session — playback
+                // nobody asked for. Require the sound to still be there a
+                // couple of seconds later before treating it as music.
+                if (externalMediaPlaying() || mediaConfirmPending) {
+                    if (!mediaConfirmPending) {
+                        mediaConfirmPending = true
+                        mainHandler.postDelayed({
+                            mediaConfirmPending = false
+                            startListening()
+                        }, MEDIA_CONFIRM_MS)
+                        return@postDelayed
+                    }
+                    mediaConfirmPending = false
+                    musicBeforeLoop = true
+                }
                 if (musicBeforeLoop && !mediaPlaying()) resumeMediaOnce()
                 if (musicBeforeLoop) {
                     Log.d(TAG, "[STT] music is playing — wake loop parked")
@@ -700,6 +768,9 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             ensureRecognizer()
             val intent = buildRecognizerIntent()
             lastPartialText = null            // never leak a previous session's words
+            callbacksThisSession = 0
+            lastCallbackAt = System.currentTimeMillis()
+            armWatchdog()
             try {
                 Log.d(TAG, "[STT] start ($listenMode)")
                 speech?.startListening(intent)
@@ -748,6 +819,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     private val recognitionListener = object : RecognitionListener {
         override fun onResults(results: Bundle?) {
+            noteCallback()
             clientErrors = 0
             busyErrors = 0
             deliver(results, true)
@@ -755,8 +827,12 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             // the wake word works exactly once per app start.
             if (listenMode == "loop" || listenMode == "conversation") scheduleRestart(180)
         }
-        override fun onPartialResults(partialResults: Bundle?) { deliver(partialResults, false) }
+        override fun onPartialResults(partialResults: Bundle?) {
+            noteCallback()
+            deliver(partialResults, false)
+        }
         override fun onError(error: Int) {
+            noteCallback()
             if (listenMode == "whisper") {
                 Log.d(TAG, "[STT] error $error ignored while whisper is listening")
                 return
@@ -820,9 +896,10 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                 scheduleRestart(wait, rebuild = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == 11)
             }
         }
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
+        override fun onReadyForSpeech(params: Bundle?) { noteCallback() }
+        override fun onBeginningOfSpeech() { noteCallback() }
         override fun onRmsChanged(rmsdB: Float) {
+            noteCallback()
             // Feed the phone's own face: it reacts to your voice without the
             // WebView ever opening a second microphone (that contention was
             // what silenced the recognizer).
@@ -886,6 +963,104 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     private var clientErrors = 0
     private var busyErrors = 0
 
+    /* ── silence watchdog ──
+     * Google's recognizer sometimes just stops talking to us: the session looks
+     * open (no result, no error, no partials) and nothing calls
+     * scheduleRestart(), so after ~20-30 minutes of idling the wake word stops
+     * working until the app is restarted — it looks like she fell asleep. A
+     * live session always produces callbacks within a few seconds: rms while
+     * audio flows, NO_MATCH/SPEECH_TIMEOUT when the room is quiet. So a long
+     * callback drought means the session is dead, and rebuilding it is safe. */
+    private var lastCallbackAt = System.currentTimeMillis()
+    private var watchdogPosted = false
+    private val SILENT_CALLBACK_MS = 120_000L
+
+    /* A dead recognizer and a starved one look the same from here (silence),
+     * but only one of them is ours to fix. When another app holds the mic,
+     * Android hands our session pure silence: not even onReadyForSpeech
+     * arrives, so restarting the recognizer just repeats the wait forever.
+     * Counting a total absence of callbacks lets us say that out loud instead
+     * of rotating sessions behind the user's back. */
+    private var callbacksThisSession = 0
+    private var micStarved = false
+    private var starvedStreak = 0
+    private var lastStarvedNoticeAt = 0L
+
+    private fun noteCallback() {
+        lastCallbackAt = System.currentTimeMillis()
+        callbacksThisSession++
+    }
+
+    /** True when the last session(s) produced no callback at all. */
+    private fun looksMicStarved(): Boolean = micStarved
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            watchdogPosted = false
+            if (listenMode == "off") return
+            val now = System.currentTimeMillis()
+            if (listenMode == "loop" && (externalMediaPlaying() || musicBeforeLoop)) {
+                // Parked on purpose — the hotword engine is what listens now,
+                // so the recognizer is *supposed* to be quiet.
+                lastCallbackAt = now
+                armWatchdog()
+                return
+            }
+            if (capturing) {
+                armWatchdog()
+                return
+            }
+            val silentFor = now - lastCallbackAt
+            if (silentFor < SILENT_CALLBACK_MS) {
+                if (callbacksThisSession > 0) { starvedStreak = 0; micStarved = false }
+                armWatchdog()
+                return
+            }
+            // No callback at all — not even "ready" — means the platform gave
+            // our session silence, which is what happens when another app is
+            // recording. Rebuilding cannot fix that, so tell the human.
+            if (callbacksThisSession == 0) {
+                starvedStreak++
+                if (starvedStreak >= 2) {
+                    micStarved = true
+                    if (now - lastStarvedNoticeAt > 300_000L) {
+                        lastStarvedNoticeAt = now
+                        Log.w(TAG, "[STT] mic starved: sessions produce no audio at all — another app is recording")
+                        Diag.add("mic starved (another app is recording)")
+                        if (!capturing) mainHandler.post {
+                            try {
+                                android.widget.Toast.makeText(ctx,
+                                    "Microphone is busy — close the other app recording it",
+                                    android.widget.Toast.LENGTH_LONG).show()
+                            } catch (e: Exception) { }
+                        }
+                    }
+                }
+            } else {
+                starvedStreak = 0
+                micStarved = false
+            }
+            Log.w(TAG, "[STT] watchdog: no callbacks for ${silentFor / 1000}s — rebuilding the session")
+            Diag.add("recognizer silent ${silentFor / 1000}s → watchdog restart")
+            lastCallbackAt = now
+            clientErrors = 0
+            busyErrors = 0
+            try { speech?.cancel() } catch (e: Exception) { }
+            destroyRecognizer()
+            ensureRecognizer()
+            mainHandler.postDelayed({
+                if (listenMode != "off") startListening()
+            }, 300)
+            armWatchdog()
+        }
+    }
+
+    private fun armWatchdog() {
+        if (watchdogPosted || listenMode == "off") return
+        watchdogPosted = true
+        mainHandler.postDelayed(watchdog, 20_000)
+    }
+
     // Google's speech service asks for AUDIOFOCUS_GAIN on every listen, which
     // pauses whatever is playing. A continuous wake loop restarts every ~3 s,
     // so music stopped over and over — the "it plays and then randomly stops"
@@ -898,18 +1073,34 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         am.isMusicActive
     } catch (e: Exception) { false }
 
+    // Her own TTS output also lands on STREAM_MUSIC, so isMusicActive() is true
+    // while she talks and for a moment after. The wake loop re-arms the instant
+    // the reply ends, read that as "music is playing", latched musicBeforeLoop
+    // and pressed Play into Spotify — playback nobody asked for after any reply,
+    // failed command included. Only count audio from *other* apps.
+    @Volatile private var ttsSpeaking = false
+    @Volatile private var ttsEndedAt = 0L
+    private val TTS_TAIL_MS = 900L
+
+    private fun externalMediaPlaying(): Boolean =
+        mediaPlaying() && !ttsSpeaking && System.currentTimeMillis() - ttsEndedAt > TTS_TAIL_MS
+
     // isMusicActive() goes false for a moment between tracks / while the
     // player buffers. A single reading used to re-arm the loop, which then
     // paused the song and — since a paused player looks "not playing" — could
     // never park again. Require several quiet checks in a row.
     private var quietChecks = 0
 
+    /** Second look at a "music is playing" reading — see startListening(). */
+    private var mediaConfirmPending = false
+    private val MEDIA_CONFIRM_MS = 2200L
+
     private val mediaWatch = object : Runnable {
         override fun run() {
             if (listenMode != "loop") return
-            if (mediaPlaying() || musicBeforeLoop) {
+            if (externalMediaPlaying() || musicBeforeLoop) {
                 quietChecks = 0
-                if (!mediaPlaying()) {
+                if (!externalMediaPlaying()) {
                     // Don't hammer the player forever if it refuses to resume
                     // (closed, killed, or it wants a fresh session).
                     resumeAttempts++
@@ -929,9 +1120,15 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         }
     }
 
-    /** Press play on whatever paused, once, without starting random playback. */
+    private val resumeInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun resumeMediaOnce() {
+        // parkLoopForMedia(), mediaWatch and startListening can all ask at
+        // once; without this each spawned its own thread and pressed play
+        // three times into whatever was up.
+        if (!resumeInFlight.compareAndSet(false, true)) return
         io.execute {
+          try {
             // Retry: a single press landed while the player was still tearing
             // down its focus and did nothing, which left the song stopped.
             for (tryNo in 1..4) {
@@ -951,6 +1148,9 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             Log.d(TAG, "[STT] resumed media (playing=${mediaPlaying()})")
             Diag.add("resume music → playing=${mediaPlaying()}")
             if (mediaPlaying()) { musicBeforeLoop = false; resumeAttempts = 0 }
+          } finally {
+            resumeInFlight.set(false)
+          }
         }
     }
 
@@ -973,7 +1173,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             // cleanly and the song comes back when she has answered. Doing
             // this ourselves beats letting the recognizer's focus grab pause
             // it by accident, because then we know it should resume.
-            if (mediaPlaying()) {
+            if (externalMediaPlaying()) {
                 mediaWasPlaying = true
                 io.execute {
                     mediaSessionBridge.pause()
@@ -1003,7 +1203,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         mainHandler.removeCallbacks(mediaWatch)
         mainHandler.postDelayed(mediaWatch, 2000)
         hotword.start()
-        if (!musicBeforeLoop || mediaPlaying()) return
+        if (!musicBeforeLoop || externalMediaPlaying()) return
         resumeAttempts++
         if (resumeAttempts > 2) {
             // The player is gone (closed/killed) — stop trying so we don't
@@ -1021,7 +1221,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         val token = listenToken
         mainHandler.postDelayed({
             if (listenMode == "off" || token != listenToken) return@postDelayed
-            if (listenMode == "loop" && (mediaPlaying() || musicBeforeLoop)) {
+            if (listenMode == "loop" && (externalMediaPlaying() || musicBeforeLoop)) {
                 parkLoopForMedia()
                 return@postDelayed
             }
@@ -1048,6 +1248,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     private fun teardownSpeech() {
         listenMode = "off"
+        mainHandler.removeCallbacks(watchdog)
+        watchdogPosted = false
         hotword.stop()
         listenToken++
         resumeMediaIfNeeded()
@@ -1618,13 +1820,36 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     private fun doSpeak(requestId: String, text: String, queue: Boolean = false) {
         val id = "loona-" + seq.incrementAndGet()
+        // Sanitize the utterance: invisible characters between letters make
+        // engines read the word letter by letter. Strip them, and if the text
+        // is a letter-spaced transcription artifact (A b c d) collapse it back
+        // to a single word — text with real words keeps its spacing.
+        val cleaned = text
+            .replace(Regex("[\\u200B\\u200C\\u200D\\u2060\\uFEFF\\u00AD\\u0085\\u200E\\u200F]"), " ")
+            .trim()
+        val words = cleaned.split(Regex("\\s+"))
+        val collapsed = if (words.size > 2 && words.all { it.length == 1 && it.first().isLetter() }) words.joinToString("") else cleaned
+        // Last resort when the engine cannot speak Greek at all (and reports
+        // the text as unsupported, so we fall back to a voice that reads
+        // Greek letters one by one): say the words transliterated in Latin —
+        // a normal, readable utterance instead of spelling the line.
+        var speakText = collapsed
+        if (!ttsLocaleOk && lang.lowercase().startsWith("el") && speakText.any { isGreekLetter(it) }) {
+            speakText = greekToLatin(speakText)
+        }
+        ttsSpeaking = true
         utteranceIds[id] = requestId
         try {
             tts?.setSpeechRate(speechRate)
             tts?.setPitch(speechPitch)
         } catch (e: Exception) { /* ignore */ }
-        val r = tts?.speak(text, if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH, null, id)
+        Log.d(TAG, "[TTS] speak len=${speakText.length} rate=$speechRate pitch=$speechPitch lang=$lang voice=${ttsLangCode()} ok=$ttsLocaleOk text=" + speakText.take(160).replace("\n", " "))
+        val r = tts?.speak(speakText, if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH, null, id)
         if (r != TextToSpeech.SUCCESS) {
+            // No onDone will follow — don't leave the media check stuck thinking
+            // she is still talking.
+            ttsSpeaking = false
+            ttsEndedAt = System.currentTimeMillis()
             utteranceIds.remove(id)
             resolve(requestId, false, err("tts speak failed"))
         } else if (!queue) {
@@ -1643,15 +1868,20 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     private val uttListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
+            ttsSpeaking = true
             event("tts", JSONObject().put("type", "start"))
         }
         override fun onDone(utteranceId: String?) {
+            ttsSpeaking = false
+            ttsEndedAt = System.currentTimeMillis()
             event("tts", JSONObject().put("type", "done"))
             utteranceIds.remove(utteranceId)?.let { resolve(it, true, "{}") }
             resumeMediaIfNeeded()
         }
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
+            ttsSpeaking = false
+            ttsEndedAt = System.currentTimeMillis()
             event("tts", JSONObject().put("type", "error"))
             resumeMediaIfNeeded()
             utteranceIds.remove(utteranceId)?.let { resolve(it, false, err("tts error")) }
@@ -1661,6 +1891,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     private fun stopSpeak() {
         mainHandler.post {
             tts?.stop()
+            ttsSpeaking = false
+            ttsEndedAt = System.currentTimeMillis()
             // A stopped engine never calls onDone for the cancelled text —
             // release the waiters and tell the page the speech is over.
             if (utteranceIds.isNotEmpty()) {
@@ -2083,8 +2315,13 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     private fun media(requestId: String, p: JSONObject) {
         val op = p.optString("op", "play")
         // "Pause the music" must stay paused when she finishes the reply —
-        // don't let the after-speech resume undo the user's own command.
-        if (op == "pause") mediaWasPlaying = false
+        // don't let the after-speech resume undo the user's own command. The
+        // parked wake loop has to forget it too, or the next listen cycle
+        // presses Play again a second later.
+        if (op == "pause" || op == "stop") {
+            mediaWasPlaying = false
+            musicBeforeLoop = false
+        }
         val result = try {
             when (op) {
                 "play" -> mediaSessionBridge.play()
@@ -2146,8 +2383,13 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
      * Home Assistant bridge. Actions:
      *   config  {url, token}          → save (empty token keeps the stored one)
      *   states  {}                    → GET /api/states (id, name, domain, state)
-     *   call    {domain, service, target, value}
+     *   call    {domain, service, target, value, item, message, title}
      *                                 → POST /api/services/{domain}/{service}
+     *   todo    {op, target, item}    → shopping list: add / items / remove / clear
+     *   notify  {service, message, title}
+     *                                 → POST /api/services/notify/{service}
+     *   calendar {target, startDay, days}
+     *                                 → GET /api/calendars/{entity}?start&end
      * target is matched against friendly names (Greek/English, accent-insensitive);
      * null target = every entity of that domain.
      */
@@ -2156,9 +2398,17 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             "config" -> {
                 val saveUrl = p.has("url")
                 val saveToken = p.has("token") && p.optString("token").isNotBlank()
-                if (saveUrl || saveToken) {
+                val saveNotify = p.has("notify")
+                if (p.has("resetNotify")) {
+                    haPrefs().edit().remove("notify").apply()
+                }
+                if (saveUrl || saveToken || saveNotify) {
                     val e = haPrefs().edit()
                     if (saveUrl) e.putString("url", haNormalizeUrl(p.optString("url")))
+                    // Which notify service "send me the list" uses. Blank = auto
+                    // (walked in order by haNotifyCandidates so one dead
+                    // registration can't sink the send, see haNotify).
+                    if (saveNotify) e.putString("notify", p.optString("notify").trim().removePrefix("notify."))
                     if (saveToken) {
                         // A pasted long-lived token never expires: drop any old session.
                         e.putString("token", p.optString("token").trim())
@@ -2178,6 +2428,10 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             "states" -> io.execute { haStates(requestId) }
             "state"  -> io.execute { haState(requestId, p) }
             "call"   -> io.execute { haCall(requestId, p) }
+            "todo"   -> io.execute { haTodo(requestId, p) }
+            "notify" -> io.execute { haNotify(requestId, p) }
+            "notifyTargets" -> io.execute { haNotifyTargets(requestId) }
+            "calendar" -> io.execute { haCalendar(requestId, p) }
             else -> resolve(requestId, false, err("unknown ha action"))
         }
     }
@@ -2186,6 +2440,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         .put("url", haPrefs().getString("url", "") ?: "")
         .put("hasToken", !(haPrefs().getString("token", "") ?: "").isBlank())
         .put("signedIn", !(haPrefs().getString("refresh", "") ?: "").isBlank())
+        .put("notify", haPrefs().getString("notify", "") ?: "")
         .toString()
 
     /** Entity list kept for a minute: every command used to download all
@@ -2543,9 +2798,18 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
         if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
         val now = System.currentTimeMillis()
         if (now < haBannedUntil) { resolve(requestId, false, err("home assistant has banned ${localIp()} (retry in ${((haBannedUntil - now) / 60000 + 1)} min). Clear ip_bans.yaml or use a different phone IP.")); return }
-        val domain = p.optString("domain", "light")
-        val service = p.optString("service", "turn_on")
+        val domain = p.optString("domain", "light").trim().lowercase()
+        val service = p.optString("service", "turn_on").trim().lowercase()
         val target = p.optString("target", "").trim()
+        // Only the domains a person actually commands are callable. Without this
+        // a stray @@ACTION from the model (or the LAN panel) could restart Home
+        // Assistant or run a shell command.
+        if (domain !in HA_ALLOWED_DOMAINS) {
+            resolve(requestId, false, err("not allowed to call $domain services")); return
+        }
+        if (!HA_SERVICE_RE.matches(service)) {
+            resolve(requestId, false, err("not allowed to call $domain.$service")); return
+        }
         var conn: HttpURLConnection? = null
         try {
             // Resolve the spoken target ("kitchen", "κουζίνα") to entity ids.
@@ -2566,6 +2830,14 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             val body = JSONObject()
             if (ids.length() > 0) body.put("entity_id", ids)
             if (service == "set_temperature") body.put("temperature", p.optInt("value", 21))
+            // Payload fields a service needs beyond the entity (todo/add_item's
+            // text, notify's message, …). Without these the app could call the
+            // service but had nowhere to put the words.
+            p.optString("item", "").trim().takeIf { it.isNotBlank() }?.let { body.put("item", it) }
+            p.optString("message", "").takeIf { it.isNotBlank() }?.let { body.put("message", it) }
+            p.optString("title", "").takeIf { it.isNotBlank() }?.let { body.put("title", it) }
+            p.optInt("value", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE && service != "set_temperature" }?.let { body.put("value", it) }
+            p.optJSONObject("data")?.let { d -> d.keys().forEach { k -> body.put(k, d.get(k)) } }
             conn = haConn("$base/api/services/$domain/$service", "POST", body.toString())
             val code = conn.responseCode
             if (code == 403) {
@@ -2589,6 +2861,32 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     /** Read-only state query: {domain, target} → matching entities with
      *  current state. Never posts a service call. */
+
+    /** Read-only list of notify services, so the settings screen can offer a
+     *  choice of "my phone" instead of silently using the first one. */
+    private fun haNotifyTargets(requestId: String) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        try {
+            val arr = haStatesRaw(base, force = true)
+            val targets = JSONArray()
+            for (i in 0 until arr.length()) {
+                val st = arr.getJSONObject(i)
+                val id = st.optString("entity_id")
+                if (!id.startsWith("notify.")) continue
+                val name = (st.optJSONObject("attributes") ?: JSONObject())
+                    .optString("friendly_name", id.removePrefix("notify."))
+                targets.put(JSONObject().put("service", id.removePrefix("notify.")).put("name", name))
+            }
+            resolve(requestId, true, JSONObject()
+                .put("targets", targets)
+                .put("saved", haPrefs().getString("notify", "") ?: "")
+                .toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] notify list failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        }
+    }
     private fun haState(requestId: String, p: JSONObject) {
         val base = haPrefs().getString("url", "") ?: ""
         if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
@@ -2622,6 +2920,293 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
         }
     }
+
+    /** POST /api/services/{path}, sharing the ban and error handling of haCall. */
+    private fun haPostService(base: String, path: String, body: String): String {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = haConn("$base/api/services/$path", "POST", body)
+            val code = conn.responseCode
+            if (code == 403) {
+                haBannedUntil = System.currentTimeMillis() + 30L * 60 * 1000
+                throw IllegalStateException("Home Assistant has banned ${localIp()}. Clear ip_bans.yaml or change the phone's IP, then restart HA.")
+            }
+            if (code !in 200..299) {
+                val msg = try { conn.errorStream?.readBytes()?.decodeToString() ?: "" } catch (e: Exception) { "" }
+                throw IllegalStateException("home assistant answered $code ${msg.take(140)}")
+            }
+            // Raw text on purpose: plain service calls answer with a root JSON
+            // array of changed states, ?return_response calls with an object —
+            // each caller parses the shape it expects.
+            return haRead(conn)
+        } finally { try { conn?.disconnect() } catch (e: Exception) { } }
+    }
+
+    /** Which list a spoken name means. No name → todo.shopping_list, else the
+     *  first todo entity (so a bare "my list" never reads every list at once). */
+    private fun haTodoEntity(base: String, target: String): String {
+        val t = target.trim()
+        if (t.startsWith("todo.")) return t
+        val arr = haStatesRaw(base)
+        val ids = haResolveIds(arr, "todo", t)
+        if (t.isNotBlank()) {
+            if (ids.length() == 0) throw IllegalStateException("no todo matched \"$t\"")
+            return ids.getString(0)
+        }
+        for (i in 0 until arr.length()) {
+            if (arr.getJSONObject(i).optString("entity_id") == "todo.shopping_list") return "todo.shopping_list"
+        }
+        if (ids.length() > 0) return ids.getString(0)
+        throw IllegalStateException("no shopping list in home assistant")
+    }
+
+    private fun haEntityName(base: String, id: String): String = try {
+        val arr = haStatesRaw(base)
+        var name = id.substringAfter('.')
+        for (i in 0 until arr.length()) {
+            val st = arr.getJSONObject(i)
+            if (st.optString("entity_id") == id) {
+                name = (st.optJSONObject("attributes") ?: JSONObject()).optString("friendly_name", name)
+            }
+        }
+        name
+    } catch (e: Exception) { id.substringAfter('.') }
+
+    /** Shopping lists. {op:"add"|"items"|"remove"|"clear", item, target} */
+    private fun haTodo(requestId: String, p: JSONObject) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        val now = System.currentTimeMillis()
+        if (now < haBannedUntil) {
+            resolve(requestId, false, err("home assistant has banned ${localIp()} (retry in ${((haBannedUntil - now) / 60000 + 1)} min). Clear ip_bans.yaml or use a different phone IP."))
+            return
+        }
+        val op = p.optString("op", "items").lowercase()
+        val item = p.optString("item", "").trim()
+        try {
+            val entity = haTodoEntity(base, p.optString("target", ""))
+            val name = haEntityName(base, entity)
+            when (op) {
+                "add" -> {
+                    if (item.isBlank()) { resolve(requestId, false, err("nothing to add")); return }
+                    val res = haPostService(base, "todo/add_item",
+                        JSONObject().put("entity_id", entity).put("item", item).toString())
+                    Diag.add("home assistant: list add \"$item\" → $name")
+                    resolve(requestId, true, JSONObject()
+                        .put("op", "add").put("entity", entity).put("name", name)
+                        .put("item", item).put("count", haChangedCount(res)).toString())
+                }
+                "remove" -> {
+                    if (item.isBlank()) { resolve(requestId, false, err("nothing to remove")); return }
+                    val res = haPostService(base, "todo/remove_item",
+                        JSONObject().put("entity_id", entity).put("item", item).toString())
+                    Diag.add("home assistant: list remove \"$item\" → $name")
+                    resolve(requestId, true, JSONObject()
+                        .put("op", "remove").put("entity", entity).put("name", name)
+                        .put("item", item).put("count", haChangedCount(res)).toString())
+                }
+                "clear" -> {
+                    val res = haPostService(base, "todo/remove_completed_items",
+                        JSONObject().put("entity_id", entity).toString())
+                    Diag.add("home assistant: list cleared → $name")
+                    resolve(requestId, true, JSONObject()
+                        .put("op", "clear").put("entity", entity).put("name", name)
+                        .put("count", haChangedCount(res)).toString())
+                }
+                else -> {
+                    // return_response makes HA send the items back instead of states.
+                    val res = try { JSONObject(haPostService(base, "todo/get_items?return_response",
+                        JSONObject().put("entity_id", entity).toString())) } catch (e: Exception) { JSONObject() }
+                    val items = JSONArray()
+                    val sr = res.optJSONObject("service_response")?.optJSONObject(entity)
+                    val arr = sr?.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val it = arr.getJSONObject(i)
+                        val summary = it.optString("summary", "").trim()
+                        if (summary.isBlank()) continue
+                        if (it.optString("status", "needs_action") != "needs_action") continue
+                        items.put(summary)
+                    }
+                    resolve(requestId, true, JSONObject()
+                        .put("op", "items").put("entity", entity).put("name", name)
+                        .put("items", items).put("count", items.length()).toString())
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] todo failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        }
+    }
+
+    /** Item count from a service call's response. Plain service POSTs answer
+     *  with a root JSON array of changed states (todo lists report their open
+     *  item count as the state); older shapes wrapped it in changed_states. */
+    private fun haChangedCount(txt: String): Int {
+        val arr = try { JSONArray(txt) } catch (e: Exception) { null }
+            ?: try { JSONObject(txt).optJSONArray("changed_states") } catch (e: Exception) { null }
+            ?: return -1
+        for (i in 0 until arr.length()) {
+            val st = arr.getJSONObject(i)
+            if (st.optString("entity_id").startsWith("todo.")) {
+                val n = st.optString("state", "").toIntOrNull()
+                if (n != null) return n
+            }
+        }
+        return -1
+    }
+
+    /** Push a notification through Home Assistant: {service, message, title}.
+     *  Modern HA exposes notify targets as ENTITIES — the call is
+     *  notify/send_message with an entity_id target, and notify/<name>
+     *  services only exist for legacy platforms (asking for those returns
+     *  400 "Bad Request"). Prefer the entity form, fall back to the service.
+     *  An explicitly named target is strict; when none is named we walk the
+     *  candidate list until one notifier actually accepts the message (a dead
+     *  companion-app registration answers 500 and must not sink the send). */
+    private fun haNotify(requestId: String, p: JSONObject) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        val now = System.currentTimeMillis()
+        if (now < haBannedUntil) {
+            resolve(requestId, false, err("home assistant has banned ${localIp()} (retry in ${((haBannedUntil - now) / 60000 + 1)} min). Clear ip_bans.yaml or use a different phone IP."))
+            return
+        }
+        val message = p.optString("message", "").trim()
+        if (message.isBlank()) { resolve(requestId, false, err("nothing to send")); return }
+        try {
+            val requested = p.optString("service", "").trim().removePrefix("notify.")
+            val candidates = if (requested.isNotBlank()) listOf(requested) else haNotifyCandidates(base)
+            if (candidates.isEmpty()) { resolve(requestId, false, err("no notify service in home assistant")); return }
+            val body = JSONObject().put("message", message)
+            p.optString("title", "").trim().takeIf { it.isNotBlank() }?.let { body.put("title", it) }
+            val arr = haStatesRaw(base)
+            var lastErr: Exception? = null
+            for (svc in candidates) {
+                try {
+                    val entity = "notify.$svc"
+                    var isEntity = false
+                    for (i in 0 until arr.length()) {
+                        if (arr.getJSONObject(i).optString("entity_id") == entity) { isEntity = true; break }
+                    }
+                    if (isEntity) {
+                        haPostService(base, "notify/send_message", body.put("entity_id", entity).toString())
+                    } else {
+                        haPostService(base, "notify/$svc", body.toString())
+                    }
+                    Diag.add("home assistant: notified $svc${if (isEntity) " (send_message)" else ""}")
+                    resolve(requestId, true, JSONObject().put("service", svc).put("sent", true).toString())
+                    return
+                } catch (e: Exception) {
+                    lastErr = e
+                    Log.w(TAG, "[HA] notify via $svc failed: ${e.message} — trying next")
+                }
+            }
+            throw lastErr ?: IllegalStateException("no working notify target")
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] notify failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        }
+    }
+
+    /** Ordered notify candidates when no target is named: the settings pick
+     *  first, then companion-app phones, then the rest — the caller walks the
+     *  list until one notifier accepts, so one dead registration can't sink
+     *  "send me the list". */
+    private fun haNotifyCandidates(base: String): List<String> {
+        val arr = haStatesRaw(base)
+        val all = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val id = arr.getJSONObject(i).optString("entity_id")
+            if (id.startsWith("notify.")) all.add(id.removePrefix("notify."))
+        }
+        val saved = (haPrefs().getString("notify", "") ?: "").trim()
+        val out = mutableListOf<String>()
+        if (saved.isNotBlank() && all.contains(saved)) out.add(saved)
+        all.filter { it.startsWith("mobile_app_") && it !in out }.forEach { out.add(it) }
+        all.filter { it !in out }.forEach { out.add(it) }
+        return out
+    }
+
+    /** Calendar read: GET /api/calendars/{entity}?start&end → next events.
+     *  {target, startDay (0 = today), days (default 1)} */
+    private fun haCalendar(requestId: String, p: JSONObject) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        val now = System.currentTimeMillis()
+        if (now < haBannedUntil) {
+            resolve(requestId, false, err("home assistant has banned ${localIp()} (retry in ${((haBannedUntil - now) / 60000 + 1)} min). Clear ip_bans.yaml or use a different phone IP."))
+            return
+        }
+        val startDay = p.optInt("startDay", 0).coerceIn(0, 30)
+        val days = p.optInt("days", 1).coerceIn(1, 14)
+        var conn: HttpURLConnection? = null
+        try {
+            val arr = haStatesRaw(base)
+            val target = p.optString("target", "").trim()
+            val ids = if (target.isBlank()) {
+                val all = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val id = arr.getJSONObject(i).optString("entity_id")
+                    if (id.startsWith("calendar.")) all.put(id)
+                }
+                all
+            } else haResolveIds(arr, "calendar", target)
+            if (ids.length() == 0) {
+                resolve(requestId, false, err("no calendar in home assistant")); return
+            }
+            val dayMs = 24L * 60 * 60 * 1000
+            val midnight = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val start = haIso(midnight + startDay * dayMs)
+            val end = haIso(midnight + (startDay + days) * dayMs)
+            val events = JSONArray()
+            for (i in 0 until ids.length()) {
+                val id = ids.getString(i)
+                conn = haConn("$base/api/calendars/$id?start=$start&end=$end", "GET", null)
+                val code = conn.responseCode
+                if (code == 403) {
+                    haBannedUntil = System.currentTimeMillis() + 30L * 60 * 1000
+                    resolve(requestId, false, err("Home Assistant has banned ${localIp()}. Clear ip_bans.yaml or change the phone's IP, then restart HA.")); return
+                }
+                if (code !in 200..299) { try { conn.disconnect() } catch (e: Exception) { }; continue }
+                val body = haRead(conn)
+                try { conn.disconnect() } catch (e: Exception) { }
+                val list = try { JSONArray(body) } catch (e: Exception) { JSONArray() }
+                for (j in 0 until list.length()) {
+                    val ev = list.getJSONObject(j)
+                    val startObj = ev.opt("start")
+                    val endObj = ev.opt("end")
+                    val startAt = if (startObj is JSONObject) startObj.optString("dateTime", startObj.optString("date", "")) else ""
+                    val startDate = if (startObj is JSONObject) startObj.optString("date", "") else ""
+                    events.put(JSONObject()
+                        .put("summary", haStr(ev, "summary"))
+                        .put("start", startAt)
+                        .put("date", startDate)
+                        .put("allDay", startDate.isNotBlank())
+                        .put("end", if (endObj is JSONObject) endObj.optString("dateTime", endObj.optString("date", "")) else "")
+                        .put("location", haStr(ev, "location")))
+                }
+            }
+            Diag.add("home assistant: calendar → ${events.length()} event(s)")
+            resolve(requestId, true, JSONObject()
+                .put("startDay", startDay).put("days", days)
+                .put("events", events).put("count", events.length()).toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] calendar failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        } finally { try { conn?.disconnect() } catch (e: Exception) { } }
+    }
+
+    /** org.json's optString renders a JSON null as the literal "null" — HA
+     *  sends location:null on events without one, so treat null as absent. */
+    private fun haStr(o: JSONObject, key: String): String =
+        (o.opt(key) as? String) ?: ""
+
+    private fun haIso(ms: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
 
     /** Lowercase + strip accents so "κουζίνα" matches "Kouzina"/"Κουζίνα". */
     private fun haNormalize(s: String): String =
