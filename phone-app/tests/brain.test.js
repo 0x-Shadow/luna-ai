@@ -414,5 +414,12 @@ eq('weather tomorrow (en)', B.parseIntent('will it rain tomorrow', NOW), { type:
 eq('weather (el)', B.parseIntent('πώς είναι ο καιρός', NOW), { type: 'weather', when: 'now' });
 eq('weather tomorrow (el)', B.parseIntent('πόσο ζέχει αύριο', NOW), { type: 'weather', when: 'tomorrow' });
 
+
+/* ── News briefing (T11) ──────────────────────────────────────── */
+eq('news (en)', B.parseIntent('what is the news', NOW), { type: 'news' });
+eq('flash briefing (en)', B.parseIntent('flash briefing', NOW), { type: 'news' });
+eq('news (el)', B.parseIntent('τι νέα', NOW), { type: 'news' });
+ok('news rule no false positive: open google', B.parseIntent('open google', NOW) && B.parseIntent('open google', NOW).type === 'search');
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

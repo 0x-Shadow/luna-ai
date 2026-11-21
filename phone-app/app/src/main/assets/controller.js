@@ -265,6 +265,53 @@ try {
   }
 
 
+  /* ═══════════════════════════════════════════════════════════════
+     News briefing (RSS, keyless). Sources: `pal.news` config feeds or the
+     default Google News RSS per voice language. ═════════════════════════════ */
+
+  function newsCfg() {
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem('pal.news') || '{}'); } catch (e) { /* ignore */ }
+    return { feeds: String(stored.feeds || '').trim() };
+  }
+
+  const NEWS_DEFAULTS = (lang) => (String(lang || '').toLowerCase().startsWith('el')
+    ? ['https://news.google.com/rss?hl=el&gl=GR&ceid=GR:el']
+    : ['https://news.google.com/rss']);
+
+  function newsTitles(rssText, n) {
+    const limit = Math.max(1, Math.min(n || 5, 10));
+    const out = [];
+    const re = /<title[^>]*>([^<]*)<\/title>/gi;
+    let m, first = true;
+    while ((m = re.exec(rssText)) !== null) {
+      if (first) { first = false; continue; }  // first <title> is the feed title
+      const t = String(m[1] || '').trim()
+        .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+      if (t && !out.includes(t)) out.push(t);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function newsLine(titles, lang) {
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    if (!titles || titles.length === 0) return el ? 'Δεν υπάρχουν νέα.' : 'No news right now.';
+    return (el ? 'Διάβασε αυτά τα νέα: ' : 'News headlines: ')
+      + titles.map(t => String(t).replace(/\s+/g, ' ').trim()).join('; ') + '.';
+  }
+
+  async function fetchNews(lang) {
+    const feeds = newsCfg().feeds.split(',').map(f => f.trim()).filter(Boolean);
+    const urls = feeds.length ? feeds : NEWS_DEFAULTS(lang);
+    try {
+      const r = await Bridge.call('http', { url: urls[0], method: 'GET' }, 8000);
+      if (!r || r.status < 200 || r.status > 299 || !r.body) return null;
+      return r.body;
+    } catch (e) { return null; }
+  }
+
+
     async function executeLocal(action, text, opts) {
       const silent = !!(opts && opts.silent);
       const confirmed = !!(opts && opts.confirmed);
@@ -384,6 +431,14 @@ try {
           break;
         }
         case 'notify':     call = Bridge.call('notify', { title: action.title, message: action.title }); break;
+      case 'news': {
+        const voice = VC().voiceLang();
+        const rss = await fetchNews(voice);
+        const line = newsLine(rss ? newsTitles(rss, 5) : [], voice);
+        speakLine(line);
+        VC().showCard('list', line);
+        break;
+      }
       case 'weather': {
         const voice = VC().voiceLang();
         const data = await fetchWeather(weatherCfg().city, action.when, voice);
@@ -904,7 +959,7 @@ try {
   const PALController = { state, attach, startTurn, googleListen, endTurn,
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
-    timerListText, weatherCfg, fetchWeather, weatherLine, resetCommandQuiet };
+    timerListText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews, resetCommandQuiet };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

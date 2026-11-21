@@ -381,6 +381,11 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
             js.append("var u=uiCfg();Object.assign(u,").append(ui.toString()).append(");")
             js.append("localStorage.setItem('pal.ui',JSON.stringify(u));applyUi();")
         }
+        val news = cfg.optJSONObject("news")
+        if (news != null && news.length() > 0) {
+            js.append("var n=newsCfg();Object.assign(n,").append(news.toString()).append(");")
+            js.append("localStorage.setItem('pal.news',JSON.stringify(n));")
+        }
         js.append("applyVoiceConfig();")
         js.append("return 'saved';}catch(e){return 'error: '+e}})()")
         val result = evalString(js.toString())

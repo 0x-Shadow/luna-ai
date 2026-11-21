@@ -57,5 +57,12 @@ ok('weatherLine null when no data', C.weatherLine(null, 'now', 'en') === null);
 eq('weatherLine tomorrow (en) has day range', (() => { const l = C.weatherLine({ current: { temperature_2m: 10, weather_code: 0, precipitation_probability: 0 }, tomorrow: { temperature_2m_max: 18, temperature_2m_min: 12 } }, 'tomorrow', 'en'); return /high 18, low 12/.test(l) ? 'ok' : l; })(), 'ok');
 eq('weatherCfg defaults', C.weatherCfg().city, '');
 
+
+/* ── T11: news briefing ──────────────────────────────────────── */
+const RSS = '<?xml version="1.0"?><rss><channel><title>News</title><item><title>Delta &amp; Delta</title></item><item><title>Second</title></item><item><title>Second</title></item></channel></rss>';
+eq('newsTitles skips feed title + dupes', C.newsTitles(RSS, 5), ['Delta & Delta', 'Second']);
+eq('newsLine (en)', C.newsLine(['One', 'Two'], 'en'), 'News headlines: One; Two.');
+eq('newsLine empty (el)', C.newsLine([], 'el'), 'Δεν υπάρχουν νέα.');
+
 console.log(`controller.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

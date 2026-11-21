@@ -450,6 +450,10 @@
       return { type: 'weather', when };
     }
 
+    // ── News briefing (Greek) — RSS, keyless ──
+    if (/(?:^(?:τα|το) νέα$|^τι νέα$|διάβασε τα νέα|πες μου τα νέα|ακούστε τα νέα)/.test(s)) {
+      return { type: 'news' };
+    }
     return null;
   }
 
@@ -489,6 +493,13 @@
     // down would put them in the temporal dead zone (ReferenceError killed every
     // English utterance before it reached a single rule).
     let m;
+
+    // ── News briefing (RSS, keyless) ──
+    // "what is the news", "read the headlines", "flash briefing"
+    if (/^(?:what'?s the news|what is the news|read the news|tell me the news|give me the news|show me the news|read the headlines|the headlines|the news|news please|flash briefing)\b/.test(s)) {
+      return { type: 'news' };
+    }
+
 
     // simple on/off commands for torch, brightness, volume
     m = /\b(turn|switch|set)\s+(on|off)\s+(the\s+)?(torch|flashlight|flash)\b/.exec(s);
@@ -798,6 +809,7 @@
       const when = /tomorrow/.test(s) ? 'tomorrow' : /today/.test(s) ? 'today' : 'now';
       return { type: 'weather', when };
     }
+
 
     return null;
   }
