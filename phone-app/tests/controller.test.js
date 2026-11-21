@@ -64,5 +64,14 @@ eq('newsTitles skips feed title + dupes', C.newsTitles(RSS, 5), ['Delta & Delta'
 eq('newsLine (en)', C.newsLine(['One', 'Two'], 'en'), 'News headlines: One; Two.');
 eq('newsLine empty (el)', C.newsLine([], 'el'), 'Δεν υπάρχουν νέα.');
 
+
+/* ── T12: routines ────────────────────────────────────── */
+eq('routineSteps morning default', C.routineSteps('morning', {}), [{ type: 'speak', value: '' }, { type: 'weather', value: '' }, { type: 'calendar', value: '' }, { type: 'todos', value: '' }]);
+eq('routineSteps night default', C.routineSteps('night', {}), [{ type: 'speak', value: '' }]);
+eq('routineSteps leaving default', C.routineSteps('leaving', {}), [{ type: 'ha_scene', value: '' }, { type: 'notify', value: '' }]);
+eq('routineSteps unknown name', C.routineSteps('nope', {}), null);
+eq('routineSteps override wins', C.routineSteps('morning', { routines: { morning: [{ type: 'speak', value: 'hi' }] } }), [{ type: 'speak', value: 'hi' }]);
+eq('routineSteps filters unknown step types', C.routineSteps('morning', { routines: { morning: [{ type: 'speak', value: 'a' }, { type: 'jump' }, { type: 'weather' }] } }), [{ type: 'speak', value: 'a' }, { type: 'weather', value: '' }]);
+
 console.log(`controller.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -271,7 +271,7 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
             val cached = cachedState?.let { try { JSONObject(it) } catch (e: Exception) { null } }
             val liveJson = evalJson(
                 "(function(){try{return JSON.stringify({" +
-                    "hermes:hermesCfg(),voice:voiceCfg(),ui:uiCfg(),state:appState,turn:turnActive,loop:wakeLoopOn,latency:lastHermesLatency," +
+                    "hermes:hermesCfg(),voice:voiceCfg(),ui:uiCfg(),routines:routineCfg(),state:appState,turn:turnActive,loop:wakeLoopOn,latency:lastHermesLatency," +
                     "address:(document.getElementById('cfg-url')||{}).value||''});}catch(e){return JSON.stringify({error:String(e)})}})()"
             )
             val live = liveJson != null && liveJson.length() > 0
@@ -380,6 +380,11 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
         if (ui != null && ui.length() > 0) {
             js.append("var u=uiCfg();Object.assign(u,").append(ui.toString()).append(");")
             js.append("localStorage.setItem('pal.ui',JSON.stringify(u));applyUi();")
+        }
+        val routines = cfg.optJSONObject("routines")
+        if (routines != null && routines.length() > 0) {
+            js.append("var rt=routineCfg();Object.assign(rt,").append(routines.toString()).append(");")
+            js.append("localStorage.setItem('pal.routines',JSON.stringify(rt));")
         }
         val news = cfg.optJSONObject("news")
         if (news != null && news.length() > 0) {

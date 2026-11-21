@@ -543,6 +543,15 @@
       <div class="out" id="tool-out">Pick a tool — the phone does it and the answer lands here.</div>
     </section>
 
+    <!-- 4b · routines -->
+    <section class="card">
+      <h2><svg><use href="#i-bell-slash"/></svg>Ρουτίνες</h2>
+      <div id="routines-editor"></div>
+      <div class="row">
+        <button class="btn small primary" id="routines-save">Αποθήκευση ρουτινών</button>
+      </div>
+    </section>
+
     <!-- 5 · device + manual -->
     <section class="card">
       <h2><svg><use href="#i-bot"/></svg>Συσκευή</h2>
@@ -973,7 +982,100 @@
   ['lang', 'stt'].forEach(function (id) { $(id).addEventListener('change', pushVoice); });
   $('whisper').addEventListener('change', pushVoice);
 
-  /* ── weather (keyless Open-Meteo) — auto-save ── */
+  /* ── routines editor (voice routines, T12) ────────────── */
+  var ROUTINE_NAMES = ['morning', 'night', 'leaving'];
+  var ROUTINE_STEP_TYPES = ['speak', 'weather', 'news', 'calendar', 'todos', 'ha_scene', 'notify'];
+  var ROUTINE_STEP_LABELS = { speak: 'Να πεις', weather: 'Καιρός', news: 'Νέα', calendar: 'Ημερολόγιο', todos: 'Λίστα', ha_scene: 'Σενάριο', notify: 'Ειδοποίηση' };
+  var routinesState = { routines: {} };
+
+  function escHtml(x) { return String(x || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+  function routineStepRowHTML(step) {
+    var editable = step.type === 'speak' || step.type === 'ha_scene' || step.type === 'notify';
+    var v = editable ? '<input class="rstep-value" type="text" spellcheck="false" value="' + escHtml(step.value || '') + '">' : '';
+    return '<div class="routine-step" data-rstep="' + step.type + '">' +
+      '<span class="rstep-label">' + step.type + (step.value ? ' — ' + escHtml(step.value) : '') + '</span>' +
+      v +
+      '<button class="btn tiny btn-up">↑</button>' +
+      '<button class="btn tiny btn-down">↓</button>' +
+      '<button class="btn tiny btn-del">✕</button></div>';
+  }
+
+  function routineAddControl(name) {
+    var opts = ROUTINE_STEP_TYPES.map(function (t) { return '<option value="' + t + '">' + ROUTINE_STEP_LABELS[t] + '</option>'; }).join('');
+    return '<div class="routine-add"><select id="rout-add-' + name + '" class="rstep-type">' +
+      '<option value="">' + ROUTINE_STEP_LABELS.speak + '</option>' +
+      ROUTINE_STEP_TYPES.filter(function (t) { return t !== 'speak'; })
+        .map(function (t) { return '<option value="' + t + '">' + ROUTINE_STEP_LABELS[t] + '</option>'; }).join('') +
+      '</select></div>';
+  }
+
+  function renderRoutines() {
+    $('routines-editor').innerHTML = '';
+    ROUTINE_NAMES.forEach(function (name) {
+      var block = document.createElement('div');
+      block.setAttribute('data-routname', name);
+      block.innerHTML = '<h3>' + name + '</h3><div class="routine-steps" id="rout-list-' + name + '"></div>' + routineAddControl(name);
+      var list = block.querySelector('#rout-list-' + name);
+      var steps = (routinesState.routines || {})[name] || [];
+      if (!steps.length) steps = [{ type: 'speak', value: '' }];
+      steps.forEach(function (st) { list.appendChild(routineStepRowHTML(st)); });
+      $('routines-editor').appendChild(block);
+    });
+  }
+
+  function routineCfgFromDom() {
+    var out = { routines: {} };
+    ROUTINE_NAMES.forEach(function (name) {
+      var list = $('rout-list-' + name);
+      if (!list) return;
+      var steps = [];
+      list.querySelectorAll('[data-rstep]').forEach(function (row) {
+        var type = row.getAttribute('data-rstep');
+        if (ROUTINE_STEP_TYPES.indexOf(type) < 0) return;
+        var v = row.querySelector('input.rstep-value');
+        steps.push({ type: type, value: v && v.value ? v.value.trim() : '' });
+      });
+      if (steps.length) out.routines[name] = steps;
+    });
+    return out;
+  }
+
+  function pushRoutines() {
+    var cfg = routineCfgFromDom();
+    routinesState = cfg;
+    api('/api/config', { routines: cfg.routines }).then(function () { toast('Routines saved', 'good'); })
+      .catch(function (e) { toast('Routines save failed: ' + e.message, 'bad'); });
+  }
+
+  $('routines-editor').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-rstep]');
+    if (!row) return;
+    var list = row.closest('[data-routname]').querySelector('.routine-steps');
+    var rows = Array.from(list.querySelectorAll('[data-rstep]'));
+    var i = rows.indexOf(row);
+    var up = e.target.closest('.btn-up'), down = e.target.closest('.btn-down'), del = e.target.closest('.btn-del');
+    if (up && i > 0) { list.insertBefore(row, rows[i - 1]); pushRoutines(); }
+    else if (down && i < rows.length - 1) { list.insertBefore(rows[i + 1], row); pushRoutines(); }
+    else if (del) { row.remove(); pushRoutines(); }
+  });
+  $('routines-editor').addEventListener('click', function (e) {
+    var addBtn = e.target.closest('[data-routname] select.rstep-type');
+    if (!addBtn) return;
+    var name = addBtn.closest('[data-routname]').getAttribute('data-routname');
+    var type = addBtn.value;
+    if (ROUTINE_STEP_TYPES.indexOf(type) < 0) return;
+    var list = addBtn.closest('[data-routname]').querySelector('.routine-steps');
+    list.appendChild(routineStepRowHTML({ type: type, value: '' }));
+  });
+  $('routines-editor').addEventListener('change', function (e) {
+    if (e.target.classList.contains('rstep-value')) pushRoutines();
+  });
+  $('routines-save').addEventListener('click', pushRoutines);
+  api('/api/state').then(function (st) {
+    try { routinesState.routines = (st && st.routines && st.routines.routines) || {}; } catch (e) { /* leave empty */ }
+  }).catch(function () { /* leave empty */ }).then(function () { renderRoutines(); });
+
   function pushWeather() {
     api('/api/config', { weather: { city: $('wcity').value.trim() } }).catch(function (e) { toast('Weather update failed: ' + e.message, 'bad'); });
   }

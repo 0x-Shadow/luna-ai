@@ -421,5 +421,16 @@ eq('flash briefing (en)', B.parseIntent('flash briefing', NOW), { type: 'news' }
 eq('news (el)', B.parseIntent('τι νέα', NOW), { type: 'news' });
 ok('news rule no false positive: open google', B.parseIntent('open google', NOW) && B.parseIntent('open google', NOW).type === 'search');
 
+
+/* ── Routines (T12) ─────────────────────────────────────────────── */
+eq('routine morning (en)', B.parseIntent('good morning', NOW), { type: 'routine', name: 'morning' });
+eq('routine night (en)', B.parseIntent('good night', NOW), { type: 'routine', name: 'night' });
+eq('routine leaving (en)', B.parseIntent('I\'m leaving', NOW), { type: 'routine', name: 'leaving' });
+eq('routine morning (el)', B.parseIntent('καλημέρα', NOW), { type: 'routine', name: 'morning' });
+eq('routine night (el)', B.parseIntent('καληνύχτα', NOW), { type: 'routine', name: 'night' });
+eq('routine leaving (el)', B.parseIntent('φεύγω', NOW), { type: 'routine', name: 'leaving' });
+// precedence: existing rules untouched
+
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

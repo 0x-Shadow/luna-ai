@@ -12,7 +12,7 @@
     haEntityCache: { at: 0, entities: null }, wakeFired: false,
     hermesHistory: [], activeHermesProfile: 'root', wakeFiredAt: 0,
     lastHermesLatency: null, ttsPending: 0, speakWatchdog: null, sttPending: false,
-    COMMAND_QUIET_MS: 800,
+    abort: false, COMMAND_QUIET_MS: 800,
   };
   const DEFAULT_VIEW = {
     appState: 'idle', wakeTurnConsumed: false, wakeLoopOn: false,
@@ -312,6 +312,101 @@ try {
   }
 
 
+  /* ═══════════════════════════════════════════════════════════════
+     Routines — built-in presets for "good morning" / "good night" /
+     "I'm leaving", overridable per-routine via `pal.routines` config
+     (step types: speak | weather | news | calendar | todos | ha_scene |
+     notify; `value` = spoken text / entity name). ═════════════════════════════ */
+
+  function routineCfg() {
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem('pal.routines') || '{}'); } catch (e) { /* ignore */ }
+    return { routines: stored.routines || {} };
+  }
+
+  const DEFAULT_ROUTINES = {
+    morning: [
+      { type: 'speak', value: '' },
+      { type: 'weather' },
+      { type: 'calendar' },
+      { type: 'todos' },
+    ],
+    night: [
+      { type: 'speak', value: '' },
+    ],
+    leaving: [
+      { type: 'ha_scene', value: '' },
+      { type: 'notify', value: '' },
+    ],
+  };
+
+  function routineSteps(name, cfg) {
+    const key = String(name || '').toLowerCase();
+    if (!(key in DEFAULT_ROUTINES)) return null;
+    const routines = cfg && cfg.routines;
+    const override = routines && Array.isArray(routines[key]) ? routines[key] : null;
+    return (override || DEFAULT_ROUTINES[key])
+      .filter(s => s && s.type && ['speak', 'weather', 'news', 'calendar', 'todos', 'ha_scene', 'notify'].includes(s.type))
+      .map(s => ({ type: s.type, value: String(s.value || '').trim() }));
+  }
+
+  async function runRoutine(name) {
+    const steps = routineSteps(name, routineCfg());
+    if (!steps) return;
+    const lang = VC().voiceLang();
+    VC().showCard('list', name + (lang.startsWith('el') ? ' Ρουτίνα…' : ' Routine…'));
+    for (const step of steps) {
+      if (state.abort) return;
+      try {
+        switch (step.type) {
+          case 'speak': if (step.value) speakLine(step.value); break;
+          case 'weather': {
+            const d = await fetchWeather(weatherCfg().city, 'now', lang);
+            const l = d ? weatherLine(d, 'now', lang) : null;
+            if (l) speakLine(l);
+            break;
+          }
+          case 'news': {
+            const rss = await fetchNews(lang);
+            const l = newsLine(rss ? newsTitles(rss, 5) : [], lang);
+            speakLine(l);
+            break;
+          }
+          case 'calendar': {
+            const r = await Bridge.call('ha', { action: 'calendar', startDay: 0, days: 1, target: '' }, 15000);
+            const l = calendarText(r, lang);
+            if (l) speakLine(l);
+            break;
+          }
+          case 'todos': {
+            const r = await Bridge.call('ha', { action: 'todo', op: 'items', target: '' }, 15000);
+            const l = todoText(r, lang);
+            if (l) speakLine(l);
+            break;
+          }
+          case 'ha_scene': {
+            if (!step.value) break;
+            const r = await Bridge.call('ha', { action: 'call', domain: 'scene', service: 'turn_on', target: step.value }, 15000);
+            const ok = !r || !r.error;
+            speakLine(ok
+              ? VC().tr('Έχω ενεργοποιήσει το σενάριο ' + step.value + '.', 'Enabled the ' + step.value + ' scene.')
+              : VC().tr('Δεν ήταν δυνατό να ενεργοποιήσω το σενάριο ' + step.value + '.', "Couldn't enable the " + step.value + ' scene.'));
+            break;
+          }
+          case 'notify': {
+            if (!step.value) break;
+            await Bridge.call('notify', { title: step.value, message: step.value }, 15000);
+            break;
+          }
+        }
+      } catch (e) {
+        console.warn('[Routine] step', step.type, 'failed:', e);
+        // A failed step (e.g. no weather configured) — Echo routines keep going.
+      }
+    }
+  }
+
+
     async function executeLocal(action, text, opts) {
       const silent = !!(opts && opts.silent);
       const confirmed = !!(opts && opts.confirmed);
@@ -437,6 +532,10 @@ try {
         const line = newsLine(rss ? newsTitles(rss, 5) : [], voice);
         speakLine(line);
         VC().showCard('list', line);
+        break;
+      }
+      case 'routine': {
+        await runRoutine(action.name || '');
         break;
       }
       case 'weather': {
@@ -959,7 +1058,8 @@ try {
   const PALController = { state, attach, startTurn, googleListen, endTurn,
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
-    timerListText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews, resetCommandQuiet };
+    timerListText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews,
+    routineCfg, routineSteps, runRoutine, resetCommandQuiet };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

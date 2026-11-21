@@ -450,6 +450,11 @@
       return { type: 'weather', when };
     }
 
+    // ── Routines (Greek) — "καλημέρα" / "καληνύχτα" / "φεύγω" ──
+    if (/^καλ[ηϊ]μ[έε]ρ[αά]/.test(s)) return { type: 'routine', name: 'morning' };
+    if (/^καλ[ηϊ]ν[ύυ]χτ[αά]/.test(s)) return { type: 'routine', name: 'night' };
+    if (/^φ[εέ]\u03cdγω/.test(s)) return { type: 'routine', name: 'leaving' };
+
     // ── News briefing (Greek) — RSS, keyless ──
     if (/(?:^(?:τα|το) νέα$|^τι νέα$|διάβασε τα νέα|πες μου τα νέα|ακούστε τα νέα)/.test(s)) {
       return { type: 'news' };
@@ -493,6 +498,11 @@
     // down would put them in the temporal dead zone (ReferenceError killed every
     // English utterance before it reached a single rule).
     let m;
+
+    // ── Routines — "good morning" / "good night" / "I'm leaving" ──
+    if (/^good morning/.test(s) || /^good evening/.test(s)) return { type: 'routine', name: 'morning' };
+    if (/^good night/.test(s)) return { type: 'routine', name: 'night' };
+    if (/^(?:i'?m\s+)?(?:leaving|going\s+away)\b/.test(s)) return { type: 'routine', name: 'leaving' };
 
     // ── News briefing (RSS, keyless) ──
     // "what is the news", "read the headlines", "flash briefing"
