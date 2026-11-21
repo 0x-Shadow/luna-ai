@@ -460,5 +460,21 @@ ok('non-exact stop not stop-command (en)', B.parseIntent('stop the music', NOW) 
   ok('bare countdown without duration → not timer', d === null || d.type !== 'timer');
 }
 
+/* ── todo: count-based adds ("to add 4 items at once") ──────────── */
+{
+  const a = B.parseIntent('to add 4 items at once', NOW);
+  eq('to add 4 items at once → add/4 items', a && [a.type, a.op, a.item], ['todo', 'add', '4 items']);
+  const b = B.parseIntent('to add 4 items a once', NOW);
+  eq('to add 4 items a once → add/4 items', b && [b.type, b.op, b.item], ['todo', 'add', '4 items']);
+  const c = B.parseIntent('to add 4 items together', NOW);
+  eq('to add 4 items together → add/4 items', c && [c.type, c.op, c.item], ['todo', 'add', '4 items']);
+  const d = B.parseIntent('to add one item at once', NOW);
+  eq('to add one item at once → add/1 item', d && [d.type, d.op, d.item], ['todo', 'add', '1 item']);
+  const e = B.parseIntent('to add 4 items to the list at once', NOW);
+  eq('to add 4 items to the list at once → add', e && [e.type, e.op], ['todo', 'add']);
+  const f = B.parseIntent('to list 4 items a once', NOW);
+  eq('to list 4 items a once → items (unchanged)', f && [f.type, f.op], ['todo', 'items']);
+}
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

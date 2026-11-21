@@ -588,6 +588,15 @@
     if (m) return { type: 'ha', domain: 'lock', service: m[1] === 'lock' ? 'lock' : 'unlock',
                     target: (m[2] || '').trim() || null };
 
+    // ── todo: count-based adds — "to add 4 items at once", "to put 4 items on the list" ──
+    // ("to list N items a once" style phrases still fall through to the list/items rule.)
+    m = fzm(/(?:to\s+)?(?:add|put|write)\s+(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty)\s+(?:items?|things?|tasks?)\s+(?:at\s+once|a\s+once|together|at\s+a\s+time|in\s+one\s+go|all\s+at\s+once)\b/);
+    if (m) {
+      const n = numWord(m[1]);
+      if (n != null) return { type: 'todo', op: 'add', item: String(n) + (n === 1 ? ' item' : ' items'),
+                              target: /\bsupermarket\b/.test(s) ? 'supermarket' : null };
+    }
+
     // ── Home Assistant: shopping list + calendar (English) ──
     if (/\b(list|shopping list|groceries|supermarket)\b/.test(s) || /\b(going|off) to (the )?(supermarket|shop)\b/.test(s)) {
       const tgt = /\bsupermarket\b/.test(s) ? 'supermarket' : null;
@@ -597,6 +606,9 @@
           : { type: 'todo', op: 'send', target: tgt };
       }
       m = fzm(/\b(?:add|put|write)\s+(.+)\s+(?:to|on)\s+(?:the\s+|my\s+)?(?:list|shopping list)\b/);
+      if (m) return { type: 'todo', op: 'add', item: m[1].trim(), target: tgt };
+      // "to add X to the list" — leading "to"
+      m = fzm(/\bto\s+(?:add|put|write)\s+(.+?)\s+(?:to|on)\s+(?:the\s+|my\s+)?(?:list|shopping list)\b/);
       if (m) return { type: 'todo', op: 'add', item: m[1].trim(), target: tgt };
       m = /\b(?:remove|delete|take)\s+(.+?)\s+(?:off|out of|from)\s+(?:the\s+|my\s+)?(?:list|shopping list)\b/.exec(s);
       if (m) return { type: 'todo', op: 'remove', item: m[1].trim(), target: tgt };
