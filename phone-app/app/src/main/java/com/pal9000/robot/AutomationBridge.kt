@@ -438,10 +438,6 @@ class AutomationBridge(private val ctx: Context) {
                 acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 return mapOf("ok" to true, "evidence" to "back via accessibility service")
             }
-            // Fallback: inject a back key down/up through the input manager.
-            ctx.getSystemService(Context.INPUT_METHOD_SERVICE)?.let { im ->
-                // no-op kept for future use
-            }
             return mapOf("ok" to false, "error" to "accessibility service not enabled — enable PAL9000 in Settings › Accessibility")
         } catch (e: Exception) {
             return mapOf("ok" to false, "error" to "back failed: ${e.message}")
@@ -457,7 +453,7 @@ class AutomationBridge(private val ctx: Context) {
             val res = when (action) {
                 "launch" -> launchApp(target ?: "")
                 "tap" -> tapLabel(target ?: "")
-                "scroll" -> scroll(target, down = (text == "down" ?: false))
+                "scroll" -> scroll(target, down = scrollDownFrom(text))
                 "type" -> typeText(target ?: "", text ?: "")
                 "back" -> pressBack()
                 else -> mapOf("ok" to false, "error" to "unknown action: $action")
@@ -473,3 +469,6 @@ class AutomationBridge(private val ctx: Context) {
         return mapOf("ok" to true, "results" to results)
     }
 }
+
+/** Scroll direction for the `scroll` step: only the literal text "down" scrolls down; "up"/null scroll up. */
+internal fun scrollDownFrom(text: String?): Boolean = text == "down"

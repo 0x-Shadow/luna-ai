@@ -3570,6 +3570,9 @@ object ScheduleStore {
     }
 }
 
+/** True when a fired alert kind should play the alarm sound, not the notification sound. */
+internal fun isAlarmKind(kind: String): Boolean = kind == "alarm"
+
 /**
  * Posts the notification for a fired reminder/alarm/timer. Works even when
  * the app process was killed (AlertReceiver runs in a fresh process).
@@ -3584,7 +3587,7 @@ object LoonaAlerts {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = if (kind == "alarm") CHANNEL_ALARMS else CHANNEL_REMINDERS
         val sound = RingtoneManager.getDefaultUri(
-            if (kind == "alarm") RingtoneManager.TYPE_NOTIFICATION else RingtoneManager.TYPE_NOTIFICATION)
+            if (isAlarmKind(kind)) RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_NOTIFICATION)
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             android.app.Notification.Builder(ctx, channel)
         } else {
