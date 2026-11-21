@@ -465,6 +465,9 @@
     if (/(?:^(?:τα|το) νέα$|^τι νέα$|διάβασε τα νέα|πες μου τα νέα|ακούστε τα νέα)/.test(s)) {
       return { type: 'news' };
     }
+    // ── Global stop (Greek) — T14 ──
+    if (/^(?:σταμάτα|στοπ|άκυρο)$/.test(s)) return { type: 'stop' };
+
     return null;
   }
 
@@ -514,6 +517,9 @@
     // "announce dinner is ready", "broadcast I'll be late"
     m = /^\s*(?:announce|broadcast)\s+(.+)$/.exec(s);
     if (m) return { type: 'announce', message: m[1].trim().replace(/[.!?]+$/, '') };
+
+    // ── Global stop (T14) — exact match: works mid-TTS, mid-stream, mid-routine ──
+    if (body.trim().toLowerCase() === 'stop' || /^(?:σταμάτα|στοπ|άκυρο)$/.test(s)) return { type: 'stop' };
 
     // ── News briefing (RSS, keyless) ──
     // "what is the news", "read the headlines", "flash briefing"

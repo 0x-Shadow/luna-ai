@@ -16,6 +16,7 @@
   };
   const DEFAULT_VIEW = {
     appState: 'idle', wakeTurnConsumed: false, wakeLoopOn: false,
+    showThinking: () => {},
     tr: (e, en) => String(e || en),
   };
   let view = null;
@@ -407,7 +408,20 @@ try {
   }
 
 
-    async function executeLocal(action, text, opts) {
+  function abortAll() {
+    state.abort = true;
+    state.pendingWhen = null;
+    state.pendingConfirm = null;
+    state.pendingCommandText = null;
+    if (state.commandQuietTimer) { clearTimeout(state.commandQuietTimer); state.commandQuietTimer = null; }
+    if (state.streamSink) state.streamSink = null;
+    Bridge.call('stopSpeak', {}, 3000).catch(() => {});
+    Bridge.call('stopListen', {}, 5000).catch(() => {});
+    VC().showThinking('');
+    if (VC().appState === 'speaking') VC().setState('idle');
+  }
+
+  async function executeLocal(action, text, opts) {
       const silent = !!(opts && opts.silent);
       const confirmed = !!(opts && opts.confirmed);
       const saidText = String(text || '');
@@ -544,6 +558,10 @@ try {
         const line = data ? weatherLine(data, action.when, voice) : null;
         if (line) speakLine(line);
         else speakLine(VC().tr('Δεν μπορώ να φτάσω τον καιρό τώρα — έλεγξε τη σύνδεση.', "I can't reach the weather right now — check your connection."));
+        break;
+      }
+      case 'stop': {
+        abortAll();
         break;
       }
       case 'announce': {
@@ -1067,7 +1085,7 @@ try {
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
     timerListText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews,
-    routineCfg, routineSteps, runRoutine, resetCommandQuiet };
+    routineCfg, routineSteps, runRoutine, abortAll, resetCommandQuiet };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

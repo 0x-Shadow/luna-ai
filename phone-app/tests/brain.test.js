@@ -440,5 +440,12 @@ eq('announce (el)', B.parseIntent('ανακοίνωσε τρώμε στις 8', 
 ok('announce alone is not a local command', B.parseIntent('announce', NOW) === null);
 eq('notify rule still works', B.parseIntent('notify me that dinner is ready', NOW), { type: 'notify', title: 'Dinner is ready' });
 
+
+/* ── Global stop (T14) ─────────────────────────────────────────── */
+eq('stop (en)', B.parseIntent('stop', NOW), { type: 'stop' });
+eq('stop (el)', B.parseIntent('σταμάτα', NOW), { type: 'stop' });
+eq('stop Greek variant', B.parseIntent('στοπ', NOW), { type: 'stop' });
+ok('non-exact stop not stop-command (en)', B.parseIntent('stop the music', NOW) === null);
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

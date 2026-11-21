@@ -73,5 +73,25 @@ eq('routineSteps unknown name', C.routineSteps('nope', {}), null);
 eq('routineSteps override wins', C.routineSteps('morning', { routines: { morning: [{ type: 'speak', value: 'hi' }] } }), [{ type: 'speak', value: 'hi' }]);
 eq('routineSteps filters unknown step types', C.routineSteps('morning', { routines: { morning: [{ type: 'speak', value: 'a' }, { type: 'jump' }, { type: 'weather' }] } }), [{ type: 'speak', value: 'a' }, { type: 'weather', value: '' }]);
 
+
+/* ── T14: global stop (abortAll) ──────────────────────────────── */
+globalThis.Bridge = { call: async () => ({}) };
+{
+  const saved = C.state;
+  C.state.pendingWhen = { x: 1 };
+  C.state.pendingConfirm = () => {};
+  C.state.streamSink = () => {};
+  C.state.pendingCommandText = 'abc';
+  C.state.commandQuietTimer = 123;
+  C.state.abort = false;
+  C.abortAll();
+  eq('abortAll sets state.abort', C.state.abort, true);
+  eq('abortAll clears pendingWhen', C.state.pendingWhen, null);
+  eq('abortAll clears pendingConfirm', C.state.pendingConfirm, null);
+  eq('abortAll clears pendingCommandText', C.state.pendingCommandText, null);
+  eq('abortAll clears commandQuietTimer', C.state.commandQuietTimer, null);
+  eq('abortAll clears streamSink', C.state.streamSink, null);
+}
+
 console.log(`controller.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
