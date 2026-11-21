@@ -2994,7 +2994,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     Diag.add("home assistant: list add \"$item\" → $name")
                     resolve(requestId, true, JSONObject()
                         .put("op", "add").put("entity", entity).put("name", name)
-                        .put("item", item).put("count", haChangedCount(res)).toString())
+                        .put("item", item).put("count", PalJson.haChangedCount(res)).toString())
                 }
                 "remove" -> {
                     if (item.isBlank()) { resolve(requestId, false, err("nothing to remove")); return }
@@ -3003,7 +3003,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     Diag.add("home assistant: list remove \"$item\" → $name")
                     resolve(requestId, true, JSONObject()
                         .put("op", "remove").put("entity", entity).put("name", name)
-                        .put("item", item).put("count", haChangedCount(res)).toString())
+                        .put("item", item).put("count", PalJson.haChangedCount(res)).toString())
                 }
                 "clear" -> {
                     val res = haPostService(base, "todo/remove_completed_items",
@@ -3011,7 +3011,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     Diag.add("home assistant: list cleared → $name")
                     resolve(requestId, true, JSONObject()
                         .put("op", "clear").put("entity", entity).put("name", name)
-                        .put("count", haChangedCount(res)).toString())
+                        .put("count", PalJson.haChangedCount(res)).toString())
                 }
                 else -> {
                     // return_response makes HA send the items back instead of states.
@@ -3040,20 +3040,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
 
     /** Item count from a service call's response. Plain service POSTs answer
      *  with a root JSON array of changed states (todo lists report their open
-     *  item count as the state); older shapes wrapped it in changed_states. */
-    private fun haChangedCount(txt: String): Int {
-        val arr = try { JSONArray(txt) } catch (e: Exception) { null }
-            ?: try { JSONObject(txt).optJSONArray("changed_states") } catch (e: Exception) { null }
-            ?: return -1
-        for (i in 0 until arr.length()) {
-            val st = arr.getJSONObject(i)
-            if (st.optString("entity_id").startsWith("todo.")) {
-                val n = st.optString("state", "").toIntOrNull()
-                if (n != null) return n
-            }
-        }
-        return -1
-    }
+     *  item count as the state); older shapes wrapped it in changed_states.
+     *  Moved to PalJson (pure, unit-testable) — see PalJsonTest. */
 
     /** Push a notification through Home Assistant: {service, message, title}.
      *  Modern HA exposes notify targets as ENTITIES — the call is
@@ -3120,11 +3108,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
             if (id.startsWith("notify.")) all.add(id.removePrefix("notify."))
         }
         val saved = (haPrefs().getString("notify", "") ?: "").trim()
-        val out = mutableListOf<String>()
-        if (saved.isNotBlank() && all.contains(saved)) out.add(saved)
-        all.filter { it.startsWith("mobile_app_") && it !in out }.forEach { out.add(it) }
-        all.filter { it !in out }.forEach { out.add(it) }
-        return out
+        return PalJson.orderNotifyTargets(all, saved)
     }
 
     /** Calendar read: GET /api/calendars/{entity}?start&end → next events.
@@ -3181,12 +3165,12 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
                     val startAt = if (startObj is JSONObject) startObj.optString("dateTime", startObj.optString("date", "")) else ""
                     val startDate = if (startObj is JSONObject) startObj.optString("date", "") else ""
                     events.put(JSONObject()
-                        .put("summary", haStr(ev, "summary"))
+                        .put("summary", PalJson.haStr(ev, "summary"))
                         .put("start", startAt)
                         .put("date", startDate)
                         .put("allDay", startDate.isNotBlank())
                         .put("end", if (endObj is JSONObject) endObj.optString("dateTime", endObj.optString("date", "")) else "")
-                        .put("location", haStr(ev, "location")))
+                        .put("location", PalJson.haStr(ev, "location")))
                 }
             }
             Diag.add("home assistant: calendar → ${events.length()} event(s)")
@@ -3200,9 +3184,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) {
     }
 
     /** org.json's optString renders a JSON null as the literal "null" — HA
-     *  sends location:null on events without one, so treat null as absent. */
-    private fun haStr(o: JSONObject, key: String): String =
-        (o.opt(key) as? String) ?: ""
+     *  sends location:null on events without one, so treat null as absent.
+     *  Moved to PalJson — see PalJsonTest. */
 
     private fun haIso(ms: Long): String =
         java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
