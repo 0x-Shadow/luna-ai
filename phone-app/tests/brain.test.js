@@ -432,5 +432,13 @@ eq('routine leaving (el)', B.parseIntent('φεύγω', NOW), { type: 'routine', 
 // precedence: existing rules untouched
 
 
+
+/* ── Announcements (T13) ──────────────────────────────────────── */
+eq('announce (en)', B.parseIntent('announce dinner is ready', NOW), { type: 'announce', message: 'dinner is ready' });
+eq('broadcast (en)', B.parseIntent('broadcast I\'ll be late', NOW), { type: 'announce', message: "i'll be late" });
+eq('announce (el)', B.parseIntent('ανακοίνωσε τρώμε στις 8', NOW), { type: 'announce', message: 'τρώμε στις 8' });
+ok('announce alone is not a local command', B.parseIntent('announce', NOW) === null);
+eq('notify rule still works', B.parseIntent('notify me that dinner is ready', NOW), { type: 'notify', title: 'Dinner is ready' });
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

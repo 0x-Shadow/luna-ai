@@ -455,6 +455,12 @@
     if (/^καλ[ηϊ]ν[ύυ]χτ[αά]/.test(s)) return { type: 'routine', name: 'night' };
     if (/^φ[εέ]\u03cdγω/.test(s)) return { type: 'routine', name: 'leaving' };
 
+    // ── Announcements (Greek) — T13 ──
+    const ANN_PHRASE = 'ανακοίνωσε';
+    if (s.startsWith(ANN_PHRASE)) {
+      return { type: 'announce', message: s.slice(ANN_PHRASE.length).trim().replace(/[.!?]+$/, '') };
+    }
+
     // ── News briefing (Greek) — RSS, keyless ──
     if (/(?:^(?:τα|το) νέα$|^τι νέα$|διάβασε τα νέα|πες μου τα νέα|ακούστε τα νέα)/.test(s)) {
       return { type: 'news' };
@@ -503,6 +509,11 @@
     if (/^good morning/.test(s) || /^good evening/.test(s)) return { type: 'routine', name: 'morning' };
     if (/^good night/.test(s)) return { type: 'routine', name: 'night' };
     if (/^(?:i'?m\s+)?(?:leaving|going\s+away)\b/.test(s)) return { type: 'routine', name: 'leaving' };
+
+    // ── Announcements (T13) ──
+    // "announce dinner is ready", "broadcast I'll be late"
+    m = /^\s*(?:announce|broadcast)\s+(.+)$/.exec(s);
+    if (m) return { type: 'announce', message: m[1].trim().replace(/[.!?]+$/, '') };
 
     // ── News briefing (RSS, keyless) ──
     // "what is the news", "read the headlines", "flash briefing"

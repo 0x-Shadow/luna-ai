@@ -546,6 +546,14 @@ try {
         else speakLine(VC().tr('Δεν μπορώ να φτάσω τον καιρό τώρα — έλεγξε τη σύνδεση.', "I can't reach the weather right now — check your connection."));
         break;
       }
+      case 'announce': {
+        const msg = String(action.message || '').trim();
+        if (msg) {
+          speakLine(msg);
+          await Bridge.call('notify', { title: msg, message: msg }, 15000);
+        }
+        break;
+      }
       case 'timerList': {
           const r = await Bridge.call('timerList', {}, 15000);
           const line = timerListText(r && r.items, Date.now(), voiceLang(), action.nearest);
