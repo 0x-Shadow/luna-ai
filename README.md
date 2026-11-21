@@ -132,6 +132,12 @@ Say "Loona" (or "Λούνα"), then your command:
 | Navigation | "navigate to the nearest cafe" |
 | Calls | "call mom" |
 | Info | "what time is it", "what's the date" |
+| Timers | "what timers are running", "how much time is left", "cancel the pasta timer" |
+| Weather | "what's the weather", "will it rain tomorrow", "how hot is it" |
+| News | "what's the news", "read the headlines", "flash briefing" |
+| Routines | "good morning", "good night", "I'm leaving" |
+| Announcements | "announce dinner is ready", "broadcast I'll be late" |
+| Stop | "stop" (barge-in: talk and it listens) |
 
 Local commands execute instantly without touching Hermes. Anything else is routed to Hermes for reasoning.
 
@@ -144,6 +150,8 @@ The phone serves a web panel at `http://<phone-ip>:8899/` (token-protected). Use
 - View device status (IP, battery, permissions, Hermes reachability)
 - Configure Hermes URL, API key, model, fast profile
 - Set voice language and whisper options
+- Set the weather city (Open-Meteo) and news feeds (RSS)
+- Configure voice routines (morning / night / leaving) — edit steps: speak, weather, news, calendar, todos, scene, notify
 - Test Hermes connectivity
 - Dispatch microphone commands remotely
 
