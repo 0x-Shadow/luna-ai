@@ -41,5 +41,13 @@ eq('calendarText empty (el, startDay=1)', C.calendarText({ events: [], startDay:
   ok('calendarText uses fallback word for missing summary', line.includes('event') || line.length > 0, line);
 }
 
+
+/* ── T9: timerListText ────────────────────────────────────────── */
+eq('timerListText empty (en)', C.timerListText([], 0, 'en'), 'No timers are running.');
+eq('timerListText empty (el)', C.timerListText([], 0, 'el'), 'Δεν τρέχει κανένα χρονόμετρο.');
+eq('timerListText (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en'), 'Pasta, 5 minutes left — Call mom, 2 minutes left.');
+eq('timerListText nearest (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en', true), 'Call mom, 2 minutes left.');
+eq('timerListText (el)', C.timerListText([{title:'Καφές', remainingMs: 60000}], 0, 'el'), 'Καφές, 1 λεπτό απομένει.');
+
 console.log(`controller.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

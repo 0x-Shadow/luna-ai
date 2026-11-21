@@ -155,6 +155,53 @@ class ScheduleBridge(private val host: BridgeHost) {
     }
 
     fun removeItem(id: String) = ScheduleStore.remove(ctx, id)
+
+    // ── T9: voice timer management ─────────────────────────────────
+    fun timerList(requestId: String) {
+        val now = System.currentTimeMillis()
+        val arr = loadItems()
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.put(JSONObject()
+                .put("title", o.optString("title"))
+                .put("kind", o.optString("kind", "reminder"))
+                .put("atMs", o.optLong("atMs", 0))
+                .put("remainingMs", o.optLong("atMs", 0) - now))
+        }
+        resolve(requestId, true, JSONObject().put("items", out).toString())
+    }
+
+    fun timerCancel(requestId: String, p: JSONObject) {
+        val items = loadItems()
+        val m = matchScheduleItem(items, p.optString("name", ""))
+        if (m == null) { resolve(requestId, true, JSONObject().put("cancelled", 0).toString()); return }
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val keep = JSONArray()
+        for (i in 0 until items.length()) {
+            val o = items.getJSONObject(i)
+            if (o.optString("id") != m.optString("id")) keep.put(o)
+        }
+        am.cancel(alertPendingIntent(
+            m.optString("id"), m.optString("kind"), m.optString("title"), m.optString("title"), m.optLong("atMs")))
+        saveItems(keep)
+        resolve(requestId, true, JSONObject().put("cancelled", 1).put("title", m.optString("title")).toString())
+    }
+
+}
+
+/** Case- and accent-insensitive substring match on item titles, preferring
+ *  kind == "timer" when both a reminder and timer match. Null on no match
+ *  or empty name. */
+internal fun matchScheduleItem(items: JSONArray, name: String): JSONObject? {
+    fun d(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+    val nd = d(name.trim().lowercase(Locale.US))
+    if (nd.isBlank()) return null
+    val found = (0 until items.length())
+        .map { items.getJSONObject(it) }
+        .filter { d(it.optString("title").lowercase(Locale.US)).contains(nd) }
+    return found.filter { it.optString("kind") == "timer" }.firstOrNull() ?: found.firstOrNull()
 }
 
 object ScheduleStore {
@@ -179,6 +226,7 @@ object ScheduleStore {
         save(ctx, out)
     }
 }
+
 /** True when a fired alert kind should play the alarm sound, not the notification sound. */
 internal fun isAlarmKind(kind: String): Boolean = kind == "alarm"
 
@@ -253,6 +301,7 @@ class AlertReceiver : BroadcastReceiver() {
         (context.applicationContext as? PalApp)?.bridge?.emitAlert(kind, id, title)
     }
 }
+
 /** Holds the bridge so AlertReceiver can reach a live page. */
 /** Kiosk: bring Loona back up on its own after a reboot or an update. */
 class BootReceiver : BroadcastReceiver() {
@@ -275,3 +324,4 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 }
+

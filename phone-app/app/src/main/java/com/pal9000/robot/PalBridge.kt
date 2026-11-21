@@ -84,7 +84,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
             "openSetup", "panel", "reminder", "alarm", "timer", "search", "setAppAccess",
             "settings", "setup", "speak", "status", "sttState", "stopListen", "stopSpeak",
             "stream", "torch", "transcribe", "url", "vibrate", "volume", "voice", "voices",
-            "youtube", "spotify"
+            "youtube", "spotify", "timerList", "timerCancel"
         )
 
         /** Home Assistant domains voice/panel commands may call. Deliberately
@@ -162,6 +162,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         "reminder" to { id, p -> scheduleBridge.schedule(id, "reminder", p) },
         "alarm" to { id, p -> scheduleBridge.schedule(id, "alarm", p) },
         "timer" to { id, p -> scheduleBridge.schedule(id, "timer", p) },
+        "timerList" to { id, p -> scheduleBridge.timerList(id) },
+        "timerCancel" to { id, p -> scheduleBridge.timerCancel(id, p) },
         "cancel" to { id, p -> scheduleBridge.cancel(id, p) },
         "torch" to { id, p -> deviceBridge.torch(id, p) },
         "brightness" to { id, p -> deviceBridge.brightness(id, p) },

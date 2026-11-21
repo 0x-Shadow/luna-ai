@@ -155,7 +155,7 @@
       askHermes(text);
     }
 
-    function executeLocal(action, text, opts) {
+    async function executeLocal(action, text, opts) {
       const silent = !!(opts && opts.silent);
       const confirmed = !!(opts && opts.confirmed);
       const saidText = String(text || '');
@@ -274,6 +274,19 @@
           break;
         }
         case 'notify':     call = Bridge.call('notify', { title: action.title, message: action.title }); break;
+        case 'timerList': {
+          const r = await Bridge.call('timerList', {}, 15000);
+          const line = timerListText(r && r.items, Date.now(), voiceLang(), action.nearest);
+          if (!silent) { speakLine(line); VC().showCard('list', line); }
+          break;
+        }
+        case 'timerCancel': {
+          const r = await Bridge.call('timerCancel', { name: String(action.name || '') }, 15000);
+          if (!silent) speakLine(r && r.cancelled
+            ? VC().tr('Έκλεισα το χρονόμετρό σου: ' + (r.title || ''), 'Cancelled your timer: ' + (r.title || ''))
+            : VC().tr('Δεν βρέθηκε κανένα αντίστοιχο χρονόμετρο.', 'No matching timer found.'));
+          break;
+        }
         default: break;
       }
 
@@ -377,6 +390,18 @@
         console.warn('[HA] entity context unavailable:', e && e.error);
       }
       return state.haEntityCache.entities;
+    }
+
+    function timerListText(items, nowMs, lang, nearest) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      const arr = (items || []).filter(i => i.remainingMs > 0);
+      if (arr.length === 0) return el ? 'Δεν τρέχει κανένα χρονόμετρο.' : 'No timers are running.';
+      const show = nearest ? [arr.reduce((a, b) => (a.remainingMs < b.remainingMs ? a : b))] : arr;
+      return show.map(i => {
+        const mins = Math.max(1, Math.round(i.remainingMs / 60000));
+        return el ? i.title + ', ' + mins + (mins === 1 ? ' λεπτό απομένει' : ' λεπτά απομένουν')
+                  : i.title + ', ' + mins + (mins === 1 ? ' minute left' : ' minutes left');
+      }).join(' — ') + '.';
     }
 
     async function runTodoAction(action) {
@@ -761,7 +786,7 @@
   const PALController = { state, attach, startTurn, googleListen, endTurn,
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
-    resetCommandQuiet };
+    timerListText, resetCommandQuiet };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

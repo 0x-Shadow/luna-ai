@@ -372,6 +372,10 @@
       if (/(κ[άα]τω|κατω|σιγ[άα]|σιγα|μείωσε|μειωσε|σίγαση|σιγαση)/.test(s)) return { type: 'volume', op: 'down' };
     }
 
+    // ── Echo timer management — cancel by name (before the generic rule) ──
+    m = /σταμάτα\s+το\s+χρονόμετρο\s+(\S+)/.exec(s);
+    if (m) return { type: 'timerCancel', name: m[1].trim().toLowerCase() };
+
     if (/(χρονόμετρο|χρονομετρο|χρονομέτρου)/.test(s)) {
       const ms = parseRelativeGr(s);
       if (ms) return { type: 'timer', ms: ms, label: 'Χρονόμετρο' };
@@ -436,6 +440,10 @@
       return { type: 'cancel', kind: kind, all: true };
     }
 
+    // ── Echo timer management (Greek) ──
+    if (/(ποια χρονόμετρα τρέχουν|τα χρονόμετρα)\b/.test(s) || /^τι λείπει/.test(s)) {
+      return { type: 'timerList', nearest: /^τι λείπει/.test(s) };
+    }
     return null;
   }
 
@@ -650,6 +658,15 @@
       if (q && !/^(it|this|that|one)\b/.test(q)) return { type: 'openApp', query: q };
     }
 
+    // ── Echo timer management — cancel by name ──
+    // "cancel the pasta timer" — the generic cancel rule below only handles
+    // the all-cancel case; this handles the named one.
+    m = /\b(?:cancel|stop|end)\s+(?:the\s+)?([a-z][\w '-]{0,40}?)\s*(?:timer|timers)\b/.exec(s);
+    if (m) {
+      const name = m[1].trim().toLowerCase();
+      return name ? { type: 'timerCancel', name } : { type: 'cancel', kind: 'timer', all: true };
+    }
+
     // cancel
     if (/\b(cancel|clear|delete|remove)\b.*\b(reminders?|alarms?|timers?)\b/.test(s)) {
       const kind = /\balarms?\b/.test(s) ? 'alarm' : /\btimers?\b/.test(s) ? 'timer' : 'reminder';
@@ -763,6 +780,11 @@
     m = /\bnotify\s+me\s+(?:that|about)?\s*(.+)$/.exec(body.toLowerCase());
     if (m && m[1].trim()) return { type: 'notify', title: cap(m[1].trim()) };
 
+    // ── Echo timer management ──────────────────────────────────────
+    // "what timers are running" / "how much time is left"
+    if (/^(?:what timers are running|how much time is left)\b/.test(s) || /^ποια χρονόμετρα/.test(s) || /^τι λείπει/.test(s)) {
+      return { type: 'timerList', nearest: /how much time is left/.test(s) };
+    }
     return null;
   }
 

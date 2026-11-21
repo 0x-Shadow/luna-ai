@@ -398,5 +398,13 @@ ok('script confirmation gr', /Τρέχω το σενάριο goodnight/.test(
   B.confirmText({ type: 'ha', domain: 'script', service: 'turn_on', target: 'goodnight' }, NOW, 'el-GR')));
 ok('refusal is spoken', /not allowed/i.test(B.spokenError('not allowed to call shell_command services', 'en-US')));
 
+/* ── Echo timer management (T9) ────────────────────────────────── */
+eq('timerList (en)', B.parseIntent('what timers are running', NOW), { type: 'timerList', nearest: false });
+eq('timerList nearest (en)', B.parseIntent('how much time is left', NOW), { type: 'timerList', nearest: true });
+eq('timerCancel (en)', B.parseIntent('cancel the pasta timer', NOW), { type: 'timerCancel', name: 'pasta' });
+eq('timerList (el)', B.parseIntent('ποια χρονόμετρα τρέχουν', NOW), { type: 'timerList', nearest: false });
+eq('timerList nearest (el)', B.parseIntent('τι λείπει', NOW), { type: 'timerList', nearest: true });
+eq('timerCancel (el)', B.parseIntent('σταμάτα το χρονόμετρο αύτο', NOW), { type: 'timerCancel', name: 'αύτο' });
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
