@@ -16,12 +16,14 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.RingtoneManager
+import android.media.MediaPlayer
+import android.media.AudioAttributes
+import android.os.PowerManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -260,11 +262,36 @@ object LoonaAlerts {
                 ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (enabled) nm.notify(id.hashCode(), notification)
             else Log.w(TAG, "[Alert] notifications disabled — $title")
+            // Guaranteed ring on the ALARM stream: on this device STREAM_NOTIFICATION is
+            // muted and the default alarm_alert tone file is missing, so play a bundled
+            // beep when an alarm/timer actually fires.
+            if (kind == "alarm") ringAlarm(ctx)
         } catch (e: Exception) {
             Log.e(TAG, "[Alert] notify failed: $e")
         }
         ScheduleStore.remove(ctx, id)
         Log.d(TAG, "[Alert] posted $kind: $title")
+    }
+
+    /** Plays a bundled alarm beep on the ALARM stream so timers actually ring. */
+    private fun ringAlarm(ctx: Context) {
+        try {
+            val mp = MediaPlayer.create(ctx, R.raw.alarm_beep) ?: return
+            val attr = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            mp.setAudioAttributes(attr)
+            mp.setLooping(false)
+            mp.start()
+            // keep the device awake while the ~4 s beep plays
+            val wl = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Loona:alarm")
+            wl.acquire(6000)
+            mp.setOnCompletionListener { mp.release() }
+        } catch (e: Exception) {
+            Log.e(TAG, "[Alert] ring failed: $e")
+        }
     }
 
     fun ensureChannels(ctx: Context) {
