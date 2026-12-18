@@ -19,7 +19,7 @@ class DispatchRoutesTest {
             "openSetup", "panel", "reminder", "alarm", "timer", "search", "setAppAccess",
             "settings", "setup", "speak", "status", "sttState", "stopListen", "stopSpeak",
             "stream", "torch", "transcribe", "url", "vibrate", "volume", "voice", "voices",
-            "youtube", "spotify", "timerList", "timerCancel", "bargein"
+            "youtube", "spotify", "timerList", "timerCancel", "bargein", "snooze", "stopAlert"
         )
         assertEquals(expected, PalBridge.ROUTED_METHODS)
     }

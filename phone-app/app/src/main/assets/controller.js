@@ -5,6 +5,10 @@
  * calls go through the view interface attached by index.html (PALView).
  * Declared as classic-script top-level functions, so callers like
  * PalBridge's `evalInPage("handleUtterance(...)")` still work. */
+  // How long to wait for quiet after a wake-tail command before running it.
+  // (Was only a `state` property while resetCommandQuiet read the bare name —
+  // a ReferenceError that killed every wake-tail turn on-device.)
+  const COMMAND_QUIET_MS = 800;
   const state = {
     pendingWhen: null, pendingConfirm: null, lastHa: null, lastUtterance: '',
     haRetried: false, resumeMediaAfterSpeech: false, turnActive: false,
@@ -12,12 +16,18 @@
     haEntityCache: { at: 0, entities: null }, wakeFired: false,
     hermesHistory: [], activeHermesProfile: 'root', wakeFiredAt: 0,
     lastHermesLatency: null, ttsPending: 0, speakWatchdog: null, sttPending: false,
-    abort: false, COMMAND_QUIET_MS: 800,
+    abort: false, lastSpoken: '',
   };
   const DEFAULT_VIEW = {
     appState: 'idle', wakeTurnConsumed: false, wakeLoopOn: false,
     showThinking: () => {},
     tr: (e, en) => String(e || en),
+    voiceLang: () => 'en-US',
+    setUiPatch: () => {},     // index implements: merge into pal.ui + applyUi()
+    setMusicFace: () => {},   // index implements: music clip while idle
+    tabyFace: () => {},       // index implements: transient Taby clip by key
+    showDisplay: () => {},    // index implements: Echo-Show-style full-screen panel
+    closeDisplay: () => {},
   };
   let view = null;
   const VC = () => view || DEFAULT_VIEW;
@@ -113,6 +123,8 @@
       // Completing a "…confirm?" exchange: "add a timer" → "yes".
       // Without this the confirm card only responded to a tap, so a spoken
       // yes fell through to Hermes and the timer never started.
+      if (VC().closeDisplay) VC().closeDisplay();   // a new command replaces the info panel
+
       if (state.pendingConfirm) {
         const yn = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
           .toLowerCase().replace(/[.!;]/g, '').trim();
@@ -187,7 +199,7 @@ return { city: String(stored.city || '').trim() };
 73: { en: 'moderate sleet', el: 'Γκρίζα βροχή' },
 75: { en: 'heavy sleet', el: 'Γκρίζα βροχή' },
 77: { en: 'snow grains', el: 'Αχνά χιόνια' },
-80: { en: 'showers', el: 'Συντομεύεις βροχή' },
+80: { en: 'showers', el: 'Μπόρες βροχής' },
 81: { en: 'showers', el: 'Βροχή' },
 82: { en: 'violent showers', el: 'Έντονες βροχές' },
 85: { en: 'snow showers', el: 'Αχνά χιόνια' },
@@ -248,14 +260,20 @@ if (!loc) return null;
 try {
   const r = await Bridge.call('http', {
     url: 'https://api.open-meteo.com/v1/forecast?latitude=' + loc.lat + '&longitude=' + loc.lon +
-         '&current=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=auto&language=' + encodeURIComponent(String(lang || '').split('-')[0]),
+         '&current=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability&forecast_days=5&timezone=auto&language=' + encodeURIComponent(String(lang || '').split('-')[0]),
     method: 'GET'
   }, 8000);
   if (!r || r.status < 200 || r.status > 299) throw new Error('status ' + (r && r.status));
   const body = JSON.parse(r.body);
-  const out = { current: body.current || {}, tomorrow: null };
+  const out = { current: body.current || {}, tomorrow: null, daily: [] };
   const d = body.daily || {};
   const codes = d.weather_code || [];
+  out.daily = codes.map((code, i) => ({
+    code: code,
+    hi: d.temperature_2m_max && d.temperature_2m_max[i],
+    lo: d.temperature_2m_min && d.temperature_2m_min[i],
+    rain: d.precipitation_probability && d.precipitation_probability[i],
+  }));
   out.tomorrow = codes[1] != null
     ? { weather_code: codes[1], temperature_2m_max: d.temperature_2m_max && d.temperature_2m_max[1], temperature_2m_min: d.temperature_2m_min && d.temperature_2m_min[1] }
     : null;
@@ -310,6 +328,68 @@ try {
       if (!r || r.status < 200 || r.status > 299 || !r.body) return null;
       return r.body;
     } catch (e) { return null; }
+  }
+
+
+  /* ═══════════════════════════════════════════════════════════════
+     Web search (DuckDuckGo lite, keyless) — Echo Show style results
+     on the display; falls back to the screen-aware task on failure. ═ */
+  function decodeEntities(t) {
+    return String(t || '')
+      .replace(/&#(\d+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 10)); } catch (e) { return m; } })
+      .replace(/&#x([0-9a-fA-F]+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 16)); } catch (e) { return m; } })
+      .replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  }
+  function stripTags(html) {
+    return decodeEntities(String(html || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+  }
+  function ddgUrl(href) {
+    const h = decodeEntities(String(href || '')).trim();
+    if (!h) return '';
+    try {
+      const u = new URL(h, 'https://duckduckgo.com');
+      const uddg = u.searchParams.get('uddg');
+      if (uddg) return uddg;
+      return u.protocol.startsWith('http') ? u.href : h;
+    } catch (e) { return h; }
+  }
+  function parseSearchResults(html, n) {
+    const limit = Math.max(1, Math.min(n || 8, 10));
+    const text = String(html || '');
+    const links = [];
+    const aRx = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = aRx.exec(text)) !== null) {
+      const tag = m[0].slice(0, m[0].indexOf('>') + 1);
+      if (!/class\s*=\s*['"][^'"]*result-link/.test(tag)) continue;
+      const hm = /href\s*=\s*(?:'([^']*)'|"([^"]*)")/.exec(tag);
+      const url = ddgUrl((hm && (hm[1] || hm[2])) || '');
+      const title = stripTags(m[1]);
+      if (title && url) links.push({ title: title, url: url });
+    }
+    const snips = [];
+    const sRx = /class\s*=\s*['"][^'"]*result-snippet[^>]*>([\s\S]*?)<\/(?:td|a|span|div)>/gi;
+    while ((m = sRx.exec(text)) !== null) snips.push(stripTags(m[1]));
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < links.length && out.length < limit; i++) {
+      if (seen.has(links[i].url)) continue;
+      seen.add(links[i].url);
+      let domain = '';
+      try { domain = new URL(links[i].url).hostname; } catch (e) { /* keep raw */ }
+      out.push({ title: links[i].title, url: links[i].url, domain: domain, snippet: snips[i] || '' });
+    }
+    return out;
+  }
+  async function fetchSearchResults(q) {
+    try {
+      const r = await Bridge.call('http', {
+        url: 'https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q), method: 'GET'
+      }, 8000);
+      if (!r || r.status < 200 || r.status > 299 || !r.body) return [];
+      return parseSearchResults(r.body, 8);
+    } catch (e) { return []; }
   }
 
 
@@ -408,6 +488,34 @@ try {
   }
 
 
+  // Spoken line when a timer/alarm/reminder fires — before this the finish was
+  // a ~4 s beep and a line of caption text nobody heard.
+  function alertDoneText(ev, lang) {
+    const el = String(lang || '').toLowerCase().startsWith('el');
+    const title = (ev && ev.title) || '';
+    if (ev && ev.kind === 'timer') {
+      return el
+        ? 'Το χρονόμετρό σου τελείωσε' + (title ? ': ' + title : '') + '.'
+        : 'Your timer' + (title ? ' "' + title + '"' : '') + ' is finished.';
+    }
+    if (ev && ev.kind === 'alarm') {
+      return el
+        ? 'Το ξυπνητήρι χτύπησε' + (title ? ': ' + title : '') + '.'
+        : 'Alarm going off' + (title ? ': ' + title : '') + '.';
+    }
+    return el
+      ? 'Υπενθύμιση' + (title ? ': ' + title : '') + '.'
+      : 'Reminder' + (title ? ': ' + title : '') + '.';
+  }
+
+  function onAlert(ev) {
+    if (!ev || !ev.title) return;
+    if (VC().showDisplay) {
+      VC().showDisplay({ kind: 'timerDone', label: ev.title, alertKind: ev.kind || 'reminder' });
+    }
+    speakLine(alertDoneText(ev, VC().voiceLang()));
+  }
+
   function abortAll() {
     state.abort = true;
     state.pendingWhen = null;
@@ -416,6 +524,7 @@ try {
     if (state.commandQuietTimer) { clearTimeout(state.commandQuietTimer); state.commandQuietTimer = null; }
     if (state.streamSink) state.streamSink = null;
     Bridge.call('stopSpeak', {}, 3000).catch(() => {});
+    Bridge.call('stopAlert', {}, 3000).catch(() => {});   // silence a ringing alarm/timer too
     Bridge.call('stopListen', {}, 5000).catch(() => {});
     VC().showThinking('');
     if (VC().appState === 'speaking') VC().setState('idle');
@@ -435,8 +544,24 @@ try {
       // confirmLevel is 'none' (or already confirmed). Timers start on the
       // phrase itself — a countdown timer is low-risk; its alert notifies.
       const DESTRUCTIVE = new Set(['reminder', 'alarm', 'cancel']);
+      // Read-only answers never confirm, whatever the level. Snooze/DND are
+      // exempt too: both are immediate-response and time-sensitive (a ringing
+      // alarm, closing the mic) — gating them behind a yes/no card defeats them.
+      const READONLY = new Set(['time', 'date', 'battery', 'timerList', 'scheduleList',
+        'weather', 'news', 'stop', 'help', 'calc', 'nowPlaying', 'snooze', 'dnd', 'search', 'repeat']);
       const level = VC().uiCfg().confirmLevel;
-      const needsConfirm = DESTRUCTIVE.has(action.type) && level !== 'none' && !confirmed;
+      const readOnly = READONLY.has(action.type) ||
+        (action.type === 'ha' && action.service === 'state') ||
+        (action.type === 'todo' && action.op === 'items');
+      // Security-sensitive HA calls always confirm (unless the owner opted out
+      // with level 'none'): unlocking/locking and moving covers/garages by
+      // voice should never happen on a stray "unlock..." that wasn't meant so.
+      const securitySensitive = action.type === 'ha' && action.service !== 'state' &&
+        (action.domain === 'lock' || action.domain === 'cover');
+      const needsConfirm = !confirmed && !readOnly &&
+        (level === 'all' ||
+         (level !== 'none' && DESTRUCTIVE.has(action.type)) ||
+         (level !== 'none' && securitySensitive));
       if (needsConfirm) {
         const trEl = PALBrain.confirmText(action, Date.now(), VC().voiceLang());
         const run = () => executeLocal(action, saidText, { silent, confirmed: true });
@@ -489,6 +614,17 @@ try {
         case 'dial':       call = Bridge.call('dial', { number: action.number, contact: action.contact }); break;
         case 'search': {
           if (action.query && action.query.trim()) {
+            // Echo Show style: real web results on the display, top one spoken.
+            const results = await fetchSearchResults(action.query);
+            if (results && results.length) {
+              if (!silent) {
+                const top = results[0];
+                speakLine(VC().tr('Κορυφαίο αποτέλεσμα: ' + top.title + (top.snippet ? ' — ' + top.snippet : ''),
+                                  'Top result: ' + top.title + (top.snippet ? ' — ' + top.snippet : '')));
+              }
+              if (VC().showDisplay) VC().showDisplay({ kind: 'search', query: action.query, results: results });
+              break;
+            }
             action._screenAware = true;
             call = runScreenAwareTask(action, saidText);
             break;
@@ -508,7 +644,34 @@ try {
           break;
         case 'navigate':   call = Bridge.call('navigate', { query: action.query }); break;
         case 'url':        call = Bridge.call('url', { url: action.url }); break;
-        case 'media':      call = Bridge.call('media', { op: action.op }); break;
+        case 'media':      call = Bridge.call('media', { op: action.op, on: action.on }); break;
+        case 'nowPlaying': call = Bridge.call('media', { op: 'status' }); break;
+        case 'snooze':     call = Bridge.call('snooze', { minutes: action.minutes || 9 }, 15000); break;
+        case 'dnd': {
+          // Echo's mute button, by voice: closes the mic (wake off → sleeping).
+          // call stays null → the generic line below speaks the confirmation.
+          // With minutes, index.html re-enables wake at dndUntil (🌙 chip).
+          if (VC().setUiPatch) {
+            VC().setUiPatch({
+              wake: action.on ? false : true,
+              dndUntil: action.on && action.minutes ? Date.now() + action.minutes * 60000 : 0,
+            });
+          }
+          break;
+        }
+        case 'repeat': {
+          if (!silent) {
+            speakLine(state.lastSpoken ||
+              VC().tr('Δεν είπα τίποτα ακόμη.', "I haven't said anything yet."));
+          }
+          break;
+        }
+        case 'calendarAdd':
+          call = Bridge.call('ha', { action: 'calendar_create', summary: action.title || '',
+                                     startMs: action.atMs || 0,
+                                     endMs: action.endMs || ((action.atMs || 0) + 3600000),
+                                     target: '' }, 15000);
+          break;
         // Music: honour the app the user named. Generic "play music" opens a
         // music app and resumes; an explicit "on YouTube" searches and plays a
         // result instead of parking on the home screen.
@@ -541,12 +704,55 @@ try {
           break;
         }
         case 'notify':     call = Bridge.call('notify', { title: action.title, message: action.title }); break;
+      case 'help': {
+        const elH = String(VC().voiceLang() || '').toLowerCase().startsWith('el');
+        const items = elH ? [
+          '«βάλε χρονόμετρο ζυμαρικών για 5 λεπτά»',
+          '«τι ξυπνητήρια έχω» · «αναβολή»',
+          '«τι καιρό κάνει αύριο»',
+          '«κλείσε τα φώτα στην κουζίνα» · «χαμήλωσέ τα στο 50%»',
+          '«πρόσθεσε γάλα στη λίστα» · «τι έχω στη λίστα»',
+          '«πρόσθεσε ραντεβού στο ημερολόγιο αύριο στις 10»',
+          '«τι παίζει» · «βάλε ανακάτεμα»',
+          '«τι νέα υπάρχουν»',
+          '«καλημέρα» · «καληνύχτα» · «φεύγω»',
+          '«μην ενοχλείς για 30 λεπτά»',
+          '«επανάληψε»',
+        ] : [
+          '"set a pasta timer for 5 minutes"',
+          '"what alarms do I have" · "snooze"',
+          '"what\'s the weather tomorrow"',
+          '"turn off the kitchen lights" · "dim them to 50%"',
+          '"add milk to my list" · "what\'s on my list"',
+          '"add a dentist appointment to my calendar tomorrow at 10"',
+          '"what\'s playing" · "shuffle on"',
+          '"what\'s the news"',
+          '"good morning" · "good night" · "I\'m leaving"',
+          '"do not disturb for 30 minutes"',
+          '"repeat"',
+        ];
+        if (VC().showDisplay) {
+          VC().showDisplay({
+            kind: 'list', icon: '❓',
+            title: elH ? 'Τι μπορώ να κάνω' : 'What I can do',
+            items: items,
+          });
+        }
+        if (!silent) speakLine(PALBrain.confirmText(action, Date.now(), VC().voiceLang()));
+        break;
+      }
       case 'news': {
         const voice = VC().voiceLang();
         const rss = await fetchNews(voice);
-        const line = newsLine(rss ? newsTitles(rss, 5) : [], voice);
+        const titles = rss ? newsTitles(rss, 10) : [];
+        const line = newsLine(titles.slice(0, 5), voice);
         speakLine(line);
         VC().showCard('list', line);
+        if (VC().showDisplay) VC().showDisplay({
+          kind: 'list', icon: '📰',
+          title: String(voice).toLowerCase().startsWith('el') ? 'Νέα' : 'News',
+          items: titles,
+        });
         break;
       }
       case 'routine': {
@@ -559,6 +765,19 @@ try {
         const line = data ? weatherLine(data, action.when, voice) : null;
         if (line) speakLine(line);
         else speakLine(VC().tr('Δεν μπορώ να φτάσω τον καιρό τώρα — έλεγξε τη σύνδεση.', "I can't reach the weather right now — check your connection."));
+        if (line && data && VC().showDisplay) {
+          const elW = String(voice).toLowerCase().startsWith('el');
+          const cur = data.current || {};
+          const codeW = Number(cur.weather_code);
+          VC().showDisplay({
+            kind: 'weather',
+            city: weatherCfg().city,
+            temp: Math.round(Number(cur.temperature_2m) || 0),
+            code: codeW,
+            cond: (WX[codeW] || {})[elW ? 'el' : 'en'] || '',
+            daily: data.daily || [],
+          });
+        }
         break;
       }
       case 'stop': {
@@ -575,8 +794,35 @@ try {
       }
       case 'timerList': {
           const r = await Bridge.call('timerList', {}, 15000);
-          const line = timerListText(r && r.items, Date.now(), voiceLang(), action.nearest);
+          const langT = VC().voiceLang();
+          const line = timerListText(r && r.items, Date.now(), langT, action.nearest);
           if (!silent) { speakLine(line); VC().showCard('list', line); }
+          if (VC().showDisplay) {
+            const elT = String(langT).toLowerCase().startsWith('el');
+            const its = (r && r.items || []).filter(i => i.remainingMs > 0 && (i.kind === 'timer' || !i.kind));
+            VC().showDisplay({
+              kind: 'list', icon: '⏲',
+              title: elT ? 'Χρονόμετρα' : 'Timers',
+              items: its.map(i => i.title + ' — ' + remainingText(i.remainingMs, langT)),
+            });
+          }
+          break;
+        }
+        case 'scheduleList': {
+          const r = await Bridge.call('timerList', {}, 15000);
+          const langS = VC().voiceLang();
+          const line = scheduleListText(r && r.items, action.kind, Date.now(), langS);
+          if (!silent) { speakLine(line); VC().showCard('list', line); }
+          if (VC().showDisplay) {
+            const elS = String(langS).toLowerCase().startsWith('el');
+            const its = (r && r.items || []).filter(i => i.remainingMs > 0 && i.kind === action.kind)
+              .sort((a, b) => a.atMs - b.atMs);
+            VC().showDisplay({
+              kind: 'list', icon: action.kind === 'reminder' ? '⏰' : '🔔',
+              title: action.kind === 'reminder' ? (elS ? 'Υπενθυμίσεις' : 'Reminders') : (elS ? 'Ξυπνητήρια' : 'Alarms'),
+              items: its.map(i => i.title + ' — ' + remainingText(i.remainingMs, langS)),
+            });
+          }
           break;
         }
         case 'timerCancel': {
@@ -593,7 +839,10 @@ try {
       VC().showCard(action.type, PALBrain.confirmText(action, Date.now(), VC().voiceLang()));
 
       if (!call) {
-        if (!silent) speakLine(PALBrain.confirmText(action, Date.now(), VC().voiceLang()));
+        // Cases that already spoke their line above (weather/news/timers/…)
+        // must not get a second generic confirmation spoken over it.
+        const SPOKE_IN_CASE = new Set(['news', 'weather', 'timerList', 'scheduleList', 'routine', 'announce', 'stop', 'search', 'help', 'repeat']);
+        if (!silent && !SPOKE_IN_CASE.has(action.type)) speakLine(PALBrain.confirmText(action, Date.now(), VC().voiceLang()));
         else endTurn();
         return;
       }
@@ -615,10 +864,17 @@ try {
           line = res.cancelled
             ? PALBrain.confirmText(action, Date.now(), VC().voiceLang())
             : VC().tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
+        } else if (action.type === 'nowPlaying') {
+          line = nowPlayingText(res, VC().voiceLang());
         } else if (action.type === 'ha' && action.service === 'state') {
           line = PALBrain.haStateText(res, VC().voiceLang());
         } else if (action.type === 'todo') {
           line = todoText(res, VC().voiceLang());
+        } else if (action.type === 'calendarAdd') {
+          line = (res && res.created)
+            ? VC().tr('Πρόσθεσα «' + (action.title || '') + '» στο ημερολόγιο ' + PALBrain.friendlyWhen(action.atMs, Date.now()) + '.',
+                      'Added "' + (action.title || '') + '" to your calendar ' + PALBrain.friendlyWhen(action.atMs, Date.now()) + '.')
+            : PALBrain.confirmText(action, Date.now(), VC().voiceLang());
         } else if (action.type === 'calendar') {
           line = calendarText(res, VC().voiceLang());
         } else if (action._screenAware) {
@@ -634,6 +890,41 @@ try {
           }
         }
         VC().showCard(action.type, line, 'ok');
+        // Echo-Show display panels for content worth seeing full-screen.
+        if (VC().showDisplay) {
+          const elD = String(VC().voiceLang() || '').toLowerCase().startsWith('el');
+          if (action.type === 'todo' && res && (res.addedItems || res.items)) {
+            VC().showDisplay({
+              kind: 'list', icon: '🛒',
+              title: res.name || (elD ? 'Λίστα αγορών' : 'Shopping list'),
+              items: res.addedItems || res.items,
+            });
+          } else if (action.type === 'calendar' && res && res.events) {
+            VC().showDisplay({
+              kind: 'calendar',
+              title: elD ? 'Ημερολόγιο' : 'Calendar',
+              events: res.events,
+            });
+          } else if (action.type === 'nowPlaying' && res && res.title) {
+            VC().showDisplay(Object.assign({ kind: 'music' }, res));
+          } else if (action.type === 'timer' && res) {
+            VC().showDisplay({
+              kind: 'timer', label: action.label || 'Timer',
+              atMs: res.atMs || (Date.now() + (action.ms || 0)),
+              startMs: Date.now(),
+            });
+          }
+        }
+        // Music face (Taby Auto): she keeps the music clip while idle.
+        if (VC().setMusicFace) {
+          if (action.type === 'media') {
+            VC().setMusicFace(!(action.op === 'pause' || action.op === 'stop'));
+          } else if (action.type === 'music' || action.type === 'youtube') {
+            VC().setMusicFace(true);
+          } else if (action.type === 'nowPlaying' && res && res.state === 'playing') {
+            VC().setMusicFace(true);
+          }
+        }
         if (action.type === 'ha' && action.service !== 'state') {
           state.lastHa = { domain: action.domain || 'light', target: action.target || null, at: Date.now() };
         }
@@ -691,21 +982,99 @@ try {
       return state.haEntityCache.entities;
     }
 
+    // Precise remaining time: 90 s is "1 minute 30 seconds left", not "2 minutes".
+    function remainingText(ms, lang) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      const s = Math.max(0, Math.round(ms / 1000));
+      if (s < 60) return el
+        ? (s === 1 ? '1 δευτερόλεπτο απομένει' : s + ' δευτερόλεπτα απομένουν')
+        : (s === 1 ? '1 second left' : s + ' seconds left');
+      const m = Math.floor(s / 60), rs = s % 60;
+      if (el) {
+        const mp = m === 1 ? '1 λεπτό' : m + ' λεπτά';
+        if (!rs) return mp + (m === 1 ? ' απομένει' : ' απομένουν');
+        return mp + ' ' + rs + (rs === 1 ? ' δευτερόλεπτο' : ' δευτερόλεπτα') + ' απομένουν';
+      }
+      const mp = m === 1 ? '1 minute' : m + ' minutes';
+      return rs ? mp + ' ' + rs + (rs === 1 ? ' second' : ' seconds') + ' left' : mp + ' left';
+    }
+
     function timerListText(items, nowMs, lang, nearest) {
       const el = String(lang || '').toLowerCase().startsWith('el');
-      const arr = (items || []).filter(i => i.remainingMs > 0);
+      const arr = (items || []).filter(i => i.remainingMs > 0 && (i.kind === 'timer' || !i.kind));
       if (arr.length === 0) return el ? 'Δεν τρέχει κανένα χρονόμετρο.' : 'No timers are running.';
       const show = nearest ? [arr.reduce((a, b) => (a.remainingMs < b.remainingMs ? a : b))] : arr;
-      return show.map(i => {
-        const mins = Math.max(1, Math.round(i.remainingMs / 60000));
-        return el ? i.title + ', ' + mins + (mins === 1 ? ' λεπτό απομένει' : ' λεπτά απομένουν')
-                  : i.title + ', ' + mins + (mins === 1 ? ' minute left' : ' minutes left');
-      }).join(' — ') + '.';
+      return show.map(i => i.title + ', ' + remainingText(i.remainingMs, lang)).join(' — ') + '.';
+    }
+
+    // "what alarms/reminders do I have" — same bridge data, filtered by kind.
+    function scheduleListText(items, kind, nowMs, lang) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      const arr = (items || [])
+        .filter(i => i.remainingMs > 0 && i.kind === kind)
+        .sort((a, b) => a.atMs - b.atMs);
+      if (arr.length === 0) return el
+        ? (kind === 'reminder' ? 'Δεν έχεις υπενθυμίσεις.' : 'Δεν έχεις ξυπνητήρια.')
+        : (kind === 'reminder' ? 'You have no reminders.' : 'You have no alarms set.');
+      const when = (atMs) => {
+        const diff = atMs - nowMs;
+        if (diff > 0 && diff < 3 * 36e5) {
+          const s = Math.round(diff / 1000);
+          if (s < 60) return el ? 'σε ' + s + (s === 1 ? ' δευτερόλεπτο' : ' δευτερόλεπτα')
+                                : 'in ' + s + (s === 1 ? ' second' : ' seconds');
+          const m = Math.round(s / 60);
+          return el ? 'σε ' + m + (m === 1 ? ' λεπτό' : ' λεπτά')
+                    : 'in ' + m + (m === 1 ? ' minute' : ' minutes');
+        }
+        const d = new Date(atMs);
+        const time = d.toLocaleTimeString(el ? 'el-GR' : [],
+          { hour: '2-digit', minute: '2-digit', hour12: false });
+        const sameDay = d.toDateString() === new Date(nowMs).toDateString();
+        return (sameDay ? (el ? 'σήμερα στις ' : 'today at ')
+                        : (el ? 'αύριο στις ' : 'tomorrow at ')) + time;
+      };
+      const shown = arr.slice(0, 6);
+      const tail = arr.length > shown.length
+        ? (el ? ' και άλλα ' + (arr.length - shown.length) : ' and ' + (arr.length - shown.length) + ' more')
+        : '';
+      return shown.map(i => i.title + ', ' + when(i.atMs)).join('; ') + tail + '.';
+    }
+
+    // Bridge "media status" → one spoken line.
+    function nowPlayingText(res, lang) {
+      const el = String(lang || '').toLowerCase().startsWith('el');
+      const title = res && String(res.title || '').trim();
+      const artist = res && String(res.artist || '').trim();
+      const state = res && res.state;
+      if (!title || state === 'stopped' || state === 'unknown') {
+        return el ? 'Δεν παίζει τίποτα αυτή τη στιγμή.' : 'Nothing is playing right now.';
+      }
+      const what = title + (artist ? (el ? ' — ' + artist : ' by ' + artist) : '');
+      let line = state === 'paused'
+        ? (el ? 'Είναι σε παύση: ' + what + '.' : '"' + what + '" is paused.')
+        : (el ? 'Παίζει: ' + what + '.' : 'Playing "' + what + '".');
+      if (res.shuffle) line += el ? ' Το ανακάτεμα είναι ανοιχτό.' : ' Shuffle is on.';
+      if (res.repeat) line += el ? ' Η επανάληψη είναι ανοιχτή.' : ' Repeat is on.';
+      return line;
     }
 
     async function runTodoAction(action) {
       const op = action.op || 'items';
-      if (op === 'add' || op === 'remove' || op === 'clear') {
+      if (op === 'add') {
+        // Multi-item adds ("milk, eggs and bread") — one HA call per item.
+        const items = (action.items && action.items.length) ? action.items
+          : (action.item ? [action.item] : ['']);
+        let last = null;
+        for (const it of items) {
+          last = await Bridge.call('ha', { action: 'todo', op: 'add', item: it,
+                                           target: action.target || '' }, 15000);
+        }
+        if (last && items.length > 1) {
+          last = Object.assign({}, last, { addedItems: items, item: items.join(', ') });
+        }
+        return last;
+      }
+      if (op === 'remove' || op === 'clear') {
         return Bridge.call('ha', { action: 'todo', op: op, item: action.item || '',
                                    target: action.target || '' }, 15000);
       }
@@ -1036,6 +1405,7 @@ try {
   });
 
   function speakLine(text) {
+      state.lastSpoken = String(text || '');
       VC().showReply(text);
       console.log('[Loona] ' + text);
       if (!Bridge.has()) {
@@ -1093,8 +1463,9 @@ try {
   const PALController = { state, attach, startTurn, googleListen, endTurn,
     handleUtterance, executeLocal, runTodoAction, todoText, calendarText,
     runScreenAwareTask, askHermes, speakLine, speakChunk, sentenceCut,
-    timerListText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews,
-    routineCfg, routineSteps, runRoutine, abortAll, resetCommandQuiet };
+    timerListText, scheduleListText, nowPlayingText, remainingText, weatherCfg, fetchWeather, weatherLine, newsCfg, newsTitles, newsLine, fetchNews,
+    routineCfg, routineSteps, runRoutine, abortAll, resetCommandQuiet,
+    parseSearchResults, fetchSearchResults, alertDoneText, onAlert };
   if (typeof window !== 'undefined') window.PALController = PALController;
   if (typeof window === 'undefined') { /* Node: module.exports set below */ }
   if (typeof module === 'object' && module.exports) module.exports = PALController;

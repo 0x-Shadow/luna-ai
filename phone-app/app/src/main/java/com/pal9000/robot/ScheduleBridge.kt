@@ -190,7 +190,32 @@ class ScheduleBridge(private val host: BridgeHost) {
         resolve(requestId, true, JSONObject().put("cancelled", 1).put("title", m.optString("title")).toString())
     }
 
+    /** Round 2: "snooze" — re-arm the last fired alert a few minutes out. */
+    fun snooze(requestId: String, p: JSONObject) {
+        LoonaAlerts.stopRing()
+        val minutes = p.optInt("minutes", 9)
+        val last = ctx.getSharedPreferences(LoonaAlerts.LAST_ALERT_PREFS, Context.MODE_PRIVATE)
+            .getString("title", "") ?: ""
+        val title = if (last.isBlank()) "Alarm" else "Snoozed: $last"
+        val at = snoozeAtMs(System.currentTimeMillis(), minutes)
+        val payload = JSONObject()
+            .put("title", title)
+            .put("message", if (last.isBlank()) title else last)
+            .put("atMs", at)
+        schedule(requestId, "reminder", payload)
+    }
+
+    /** Silence a currently ringing alert beep ("stop" while it rings). */
+    fun stopAlert(requestId: String) {
+        LoonaAlerts.stopRing()
+        resolve(requestId, true, JSONObject().put("stopped", true).toString())
+    }
+
 }
+
+/** Snooze target time, clamped to 1–60 minutes. Pure — unit-tested. */
+internal fun snoozeAtMs(nowMs: Long, minutes: Int): Long =
+    nowMs + minutes.coerceIn(1, 60) * 60_000L
 
 /** Case- and accent-insensitive substring match on item titles, preferring
  *  kind == "timer" when both a reminder and timer match. Null on no match
@@ -236,6 +261,29 @@ object LoonaAlerts {
     private const val TAG = "PAL9000"
     private const val CHANNEL_REMINDERS = "loona_reminders"
     private const val CHANNEL_ALARMS = "loona_alarms"
+    const val LAST_ALERT_PREFS = "pal_last_alert"
+
+    // Currently ringing beep (if any) so voice "stop" can silence it.
+    @Volatile private var ringPlayer: MediaPlayer? = null
+    @Volatile private var ringWakeLock: PowerManager.WakeLock? = null
+    @Volatile private var ringFocusAm: AudioManager? = null
+    private val ringFocusListener = AudioManager.OnAudioFocusChangeListener { /* beeps are short; ignore loss */ }
+
+    /** Release player + wake lock + audio focus exactly once. */
+    @Synchronized
+    private fun cleanupRing(reason: String) {
+        val mp = ringPlayer; ringPlayer = null
+        val wl = ringWakeLock; ringWakeLock = null
+        val am = ringFocusAm; ringFocusAm = null
+        if (mp == null && wl == null && am == null) return
+        Log.d(TAG, "[Alert] ring cleanup ($reason)")
+        try { mp?.stop() } catch (e: Exception) { /* already stopped */ }
+        try { mp?.release() } catch (e: Exception) { /* ignore */ }
+        try { if (wl?.isHeld == true) wl.release() } catch (e: Exception) { /* ignore */ }
+        try { am?.abandonAudioFocus(ringFocusListener) } catch (e: Exception) { /* ignore */ }
+    }
+
+    fun stopRing() = cleanupRing("stopped by voice")
 
     fun post(ctx: Context, kind: String, id: String, title: String, message: String) {
         ensureChannels(ctx)
@@ -257,6 +305,9 @@ object LoonaAlerts {
             .setVibrate(longArrayOf(0, 350, 250, 350))
             .setSound(sound)
             .build()
+        // Remember what fired so voice "snooze" can re-arm it.
+        ctx.getSharedPreferences(LAST_ALERT_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("title", title).putString("kind", kind).apply()
         try {
             val enabled = Build.VERSION.SDK_INT < 33 ||
                 ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -275,22 +326,43 @@ object LoonaAlerts {
 
     /** Plays a bundled alarm beep on the ALARM stream so timers actually ring. */
     private fun ringAlarm(ctx: Context) {
+        cleanupRing("replaced")
         try {
-            val mp = MediaPlayer.create(ctx, R.raw.alarm_beep) ?: return
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            ringFocusAm = am
+            val focus = am.requestAudioFocus(ringFocusListener, android.media.AudioAttributes.USAGE_ALARM,
+                android.media.AudioManager.AUDIOFOCUS_GAIN)
+            Log.d(TAG, "[Alert] ringAlarm audioFocus=$focus")
+            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM, am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM), 0)
+            val mp = MediaPlayer.create(ctx, R.raw.alarm_beep)
+            if (mp == null) {
+                Log.e(TAG, "[Alert] ringAlarm MediaPlayer.create returned null")
+                cleanupRing("create failed")
+                return
+            }
+            ringPlayer = mp
+            Log.d(TAG, "[Alert] ringAlarm playing bundled beep")
             val attr = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             mp.setAudioAttributes(attr)
-            mp.setLooping(false)
-            mp.start()
-            // keep the device awake while the ~4 s beep plays
+            // Loop until dismissed (voice "stop", snooze, or the 60 s cap):
+            // a single ~4 s beep was "setting OK, never told me it finished".
+            mp.setLooping(true)
+            // keep the device awake while the beep plays
             val wl = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Loona:alarm")
-            wl.acquire(6000)
-            mp.setOnCompletionListener { mp.release() }
+            ringWakeLock = wl
+            wl.acquire(65_000)
+            mp.setOnCompletionListener { cleanupRing("playback complete") }
+            mp.setOnErrorListener { _, _, _ -> cleanupRing("playback error"); true }
+            mp.start()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                { cleanupRing("ring timeout 60s") }, 60_000)
         } catch (e: Exception) {
             Log.e(TAG, "[Alert] ring failed: $e")
+            cleanupRing("exception")
         }
     }
 

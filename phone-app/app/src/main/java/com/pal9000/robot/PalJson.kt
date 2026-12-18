@@ -35,6 +35,20 @@ object PalJson {
      * Order HA notify targets: the explicitly saved pick first (only when
      * still present), then `mobile_app_*` names, then everything else.
      */
+    /** Random hex token (panel access). 16 bytes = 128 bits. */
+    fun generateTokenHex(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Constant-time equality for token comparison. */
+    fun ctEquals(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return java.security.MessageDigest.isEqual(
+            a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
     fun orderNotifyTargets(all: List<String>, saved: String): List<String> {
         val out = mutableListOf<String>()
         if (saved.isNotBlank() && all.contains(saved)) out.add(saved)

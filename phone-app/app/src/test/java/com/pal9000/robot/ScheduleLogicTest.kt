@@ -37,4 +37,12 @@ class ScheduleLogicTest {
         assertNull(matchScheduleItem(items("timer" to "pasta"), "milk"))
         assertNull(matchScheduleItem(items("timer" to "pasta"), ""))
     }
+
+    @Test
+    fun snoozeAtMsOffsetsAndClamps() {
+        assertEquals(1_000_000L + 9 * 60_000L, snoozeAtMs(1_000_000L, 9))
+        assertEquals(1_000_000L + 60_000L, snoozeAtMs(1_000_000L, 0))
+        assertEquals(1_000_000L + 60 * 60_000L, snoozeAtMs(1_000_000L, 999))
+        assertEquals(1_000_000L + 5 * 60_000L, snoozeAtMs(1_000_000L, 5))
+    }
 }

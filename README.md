@@ -125,21 +125,30 @@ Say "Loona" (or "Λούνα"), then your command:
 |----------|----------|
 | Media | "play spotify", "pause", "skip", "previous", "volume 50" |
 | Apps | "open spotify", "open youtube and play", "open google" |
-| Search | "search google for linux tutorials", "use google" |
+| Search | "search for linux tutorials" (web results on screen — tap one to open), "use google" |
 | Reminders | "remind me to water plants in 10 minutes" |
 | Alarms/timers | "set an alarm for 7 am", "start a timer for 5 minutes" |
 | Device | "flashlight on", "brightness up", "volume down", "what's my battery" |
 | Navigation | "navigate to the nearest cafe" |
 | Calls | "call mom" |
 | Info | "what time is it", "what's the date" |
-| Timers | "what timers are running", "how much time is left", "cancel the pasta timer" |
+| Timers | "set a pasta timer for 5 minutes", "what timers are running", "how much time is left", "cancel the pasta timer" |
 | Weather | "what's the weather", "will it rain tomorrow", "how hot is it" |
 | News | "what's the news", "read the headlines", "flash briefing" |
 | Routines | "good morning", "good night", "I'm leaving" |
 | Announcements | "announce dinner is ready", "broadcast I'll be late" |
 | Stop | "stop" (barge-in: talk and it listens) |
+| Help | "help", "what can you do" |
+| Calculator | "what's 12 + 8", "πόσο κάνει 12 επί 3" |
+| Do not disturb | "do not disturb", "mute the microphone" (tap her face to talk again) |
+| Snooze | "snooze", "snooze for 10 minutes" |
+| Alarm list | "what alarms do I have", "cancel the dentist reminder" |
+| Light dim/colour | "dim the kitchen lights to 50%", "make the lights red" |
+| Now playing | "what's playing", "shuffle on", "repeat off" |
 
 Local commands execute instantly without touching Hermes. Anything else is routed to Hermes for reasoning.
+
+**On-screen displays (Echo Show style):** content worth seeing opens a full-screen panel instead of the small caption card — weather forecast (now + 5 days), web search results (tap to open), shopping list, calendar, news headlines, what's playing (with transport controls), a live timer countdown, and a finished-timer screen with Snooze/Stop. A finished timer also **rings until dismissed and speaks** ("Your Pasta timer is finished"). Dismiss any panel with ✕, by tapping outside it, or simply by talking. Shopping-list adds accept both word orders ("add milk to my list" / "add to my list milk") and split "milk, eggs and bread" into separate entries.
 
 ---
 
@@ -151,6 +160,7 @@ The phone serves a web panel at `http://<phone-ip>:8899/` (token-protected). Use
 - Configure Hermes URL, API key, model, fast profile
 - Set voice language and whisper options
 - Set the weather city (Open-Meteo) and news feeds (RSS)
+- Set confirm level (never / destructive only / always) and face style (Loona/Taby) — also on the robot's own settings screen, with wake-word and chime toggles
 - Configure voice routines (morning / night / leaving) — edit steps: speak, weather, news, calendar, todos, scene, notify
 - Test Hermes connectivity
 - Dispatch microphone commands remotely

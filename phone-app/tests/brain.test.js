@@ -476,5 +476,129 @@ ok('non-exact stop not stop-command (en)', B.parseIntent('stop the music', NOW) 
   eq('to list 4 items a once → items (unchanged)', f && [f.type, f.op], ['todo', 'items']);
 }
 
+/* ── Round 2: help / calc / DND / snooze ──────────────────────── */
+eq('help (en)', B.parseIntent('help', NOW), { type: 'help' });
+eq('help what can you do', B.parseIntent('what can you do', NOW), { type: 'help' });
+eq('help (el)', B.parseIntent('τι μπορείς να κάνεις', NOW), { type: 'help' });
+eq('help βοήθεια', B.parseIntent('βοήθεια', NOW), { type: 'help' });
+
+eq('calc symbols', B.parseIntent("what's 12 + 8", NOW), { type: 'calc', value: 20, expr: '12 + 8', display: '20' });
+eq('calc times word', B.parseIntent('what is 12 times 3', NOW).value, 36);
+eq('calc precedence', B.parseIntent('what is 2 + 3 * 4', NOW).value, 14);
+eq('calc parens', B.parseIntent('(2 + 3) * 4', NOW).value, 20);
+eq('calc percent of', B.parseIntent('50% of 200', NOW).value, 100);
+eq('calc number words', B.parseIntent('twelve plus eight', NOW).value, 20);
+eq('calc (el)', B.parseIntent('πόσο κάνει 12 επί 3', NOW).value, 36);
+eq('calc (el) words', B.parseIntent('πόσο κάνει πέντε συν τρία', NOW).value, 8);
+ok('calc div-by-zero rejected', B.parseCalc('10 / 0') === null);
+ok('calc non-math rejected', B.parseCalc('remind me in 10 minutes') === null);
+ok('calc unknown word rejected', B.parseCalc('12 + apples') === null);
+
+eq('dnd on (en)', B.parseIntent('do not disturb', NOW), { type: 'dnd', on: true });
+eq('dnd off (en)', B.parseIntent('turn off do not disturb', NOW), { type: 'dnd', on: false });
+eq('dnd mute mic', B.parseIntent('mute the microphone', NOW), { type: 'dnd', on: true });
+eq('dnd unmute mic', B.parseIntent('unmute the microphone', NOW), { type: 'dnd', on: false });
+eq('dnd on (el)', B.parseIntent('μην ενοχλείς', NOW), { type: 'dnd', on: true });
+eq('dnd off (el)', B.parseIntent('άνοιξε το μικρόφωνο', NOW), { type: 'dnd', on: false });
+
+eq('snooze default 9', B.parseIntent('snooze', NOW), { type: 'snooze', minutes: 9 });
+eq('snooze for 10', B.parseIntent('snooze for 10 minutes', NOW), { type: 'snooze', minutes: 10 });
+eq('snooze (el)', B.parseIntent('αναβολή για 5 λεπτά', NOW), { type: 'snooze', minutes: 5 });
+
+/* ── Round 2: schedule list + named alarm cancel ──────────────── */
+eq('alarm list (en)', B.parseIntent('what alarms do I have', NOW), { type: 'scheduleList', kind: 'alarm' });
+eq('reminder list (en)', B.parseIntent('what reminders are running', NOW), { type: 'scheduleList', kind: 'reminder' });
+eq('alarm list (el)', B.parseIntent('τι ξυπνητήρια έχω', NOW), { type: 'scheduleList', kind: 'alarm' });
+eq('reminder list (el)', B.parseIntent('ποιες υπενθυμίσεις έχω', NOW), { type: 'scheduleList', kind: 'reminder' });
+eq('cancel named reminder', B.parseIntent('cancel the dentist reminder', NOW), { type: 'timerCancel', name: 'dentist' });
+eq('cancel named alarm', B.parseIntent('cancel the wake-up alarm', NOW), { type: 'timerCancel', name: 'wake-up' });
+eq('cancel my alarm stays generic', B.parseIntent('cancel my alarm', NOW), { type: 'cancel', kind: 'alarm', all: true });
+
+/* ── Round 2: light dim/colour ────────────────────────────────── */
+eq('dim lights (en)', B.parseIntent('dim the kitchen lights to 50%', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: 'kitchen', value: 50 });
+eq('light brightness (en)', B.parseIntent('set the bedroom light brightness to 30%', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: 'bedroom', value: 30 });
+eq('light colour (en)', B.parseIntent('make the lights red', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: null, color: 'red' });
+eq('light colour room (en)', B.parseIntent('turn the kitchen light blue', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: 'kitchen', color: 'blue' });
+eq('dim lights (el)', B.parseIntent('χαμήλωσε τα φώτα στην κουζίνα στο 50%', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: 'κουζίνα', value: 50 });
+eq('light colour (el)', B.parseIntent('βάλε τα φώτα κόκκινα', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: null, color: 'red' });
+eq('phone brightness untouched', B.parseIntent('set brightness to 40%', NOW), { type: 'brightness', value: 0.4 });
+eq('plain light on untouched', B.parseIntent('turn on the kitchen lights', NOW),
+  { type: 'ha', domain: 'light', service: 'turn_on', target: 'kitchen' });
+
+/* ── Round 2: now playing / shuffle / repeat ──────────────────── */
+eq('now playing (en)', B.parseIntent("what's playing", NOW), { type: 'nowPlaying' });
+eq('now playing song (en)', B.parseIntent('what song is this', NOW), { type: 'nowPlaying' });
+eq('now playing (el)', B.parseIntent('τι παίζει', NOW), { type: 'nowPlaying' });
+eq('shuffle on', B.parseIntent('shuffle on', NOW), { type: 'media', op: 'shuffle', on: true });
+eq('shuffle off', B.parseIntent('turn shuffle off', NOW), { type: 'media', op: 'shuffle', on: false });
+eq('repeat on', B.parseIntent('repeat on', NOW), { type: 'media', op: 'repeat', on: true });
+eq('repeat off (el)', B.parseIntent('κλείσε την επανάληψη', NOW), { type: 'media', op: 'repeat', on: false });
+
+/* ── Round 3: item-after-list adds + multi-item split (device complaints) ── */
+eq('add suffix (en)', B.parseIntent('add to my shopping list olive oil', NOW),
+  { type: 'todo', op: 'add', item: 'olive oil', target: null });
+eq('add suffix (en) the list', B.parseIntent('add to the list oat milk', NOW),
+  { type: 'todo', op: 'add', item: 'oat milk', target: null });
+eq('add multi (en)', B.parseIntent('add milk, eggs and bread to the shopping list', NOW),
+  { type: 'todo', op: 'add', items: ['milk', 'eggs', 'bread'], target: null });
+eq('add suffix multi (en)', B.parseIntent('add to my list milk and eggs', NOW),
+  { type: 'todo', op: 'add', items: ['milk', 'eggs'], target: null });
+eq('add suffix (el)', B.parseIntent('πρόσθεσε στη λίστα μου ελαιόλαδο', NOW),
+  { type: 'todo', op: 'add', item: 'ελαιόλαδο', target: null });
+eq('add suffix (el) αγορών', B.parseIntent('πρόσθεσε στη λίστα αγορών γάλα', NOW),
+  { type: 'todo', op: 'add', item: 'γάλα', target: null });
+eq('add multi (el)', B.parseIntent('βάλε γάλα, αυγά και ψωμί στη λίστα', NOW),
+  { type: 'todo', op: 'add', items: ['γάλα', 'αυγά', 'ψωμί'], target: null });
+eq('add suffix multi (el)', B.parseIntent('βάλε στη λίστα γάλα και αυγά', NOW),
+  { type: 'todo', op: 'add', items: ['γάλα', 'αυγά'], target: null });
+
+/* ── Round 3: named timer labels ────────────────────────────────── */
+eq('timer label before (en)', B.parseIntent('set a pasta timer for 5 minutes', NOW),
+  { type: 'timer', ms: 300000, label: 'Pasta' });
+eq('timer label for-for (en)', B.parseIntent('set a timer for pasta for 5 minutes', NOW),
+  { type: 'timer', ms: 300000, label: 'Pasta' });
+eq('timer label to-infinitive (en)', B.parseIntent('set timer for 10 minutes to boil eggs', NOW),
+  { type: 'timer', ms: 600000, label: 'Boil eggs' });
+eq('timer plain label intact', B.parseIntent('set a timer for 5 minutes', NOW),
+  { type: 'timer', ms: 300000, label: 'Timer' });
+eq('timer label (el)', B.parseIntent('χρονόμετρο ζυμαρικών για 5 λεπτά', NOW),
+  { type: 'timer', ms: 300000, label: 'Ζυμαρικών' });
+
+/* ── Round 4 (Phase A): repeat / timed DND / calendar create ──── */
+eq('repeat (en)', B.parseIntent('repeat', NOW), { type: 'repeat' });
+eq('repeat that (en)', B.parseIntent('repeat that', NOW), { type: 'repeat' });
+eq('say that again (en)', B.parseIntent('say that again', NOW), { type: 'repeat' });
+eq('repeat (el)', B.parseIntent('επανάληψε', NOW), { type: 'repeat' });
+eq('repeat on stays media', B.parseIntent('repeat on', NOW), { type: 'media', op: 'repeat', on: true });
+
+eq('dnd timed (en)', B.parseIntent('do not disturb for 30 minutes', NOW), { type: 'dnd', on: true, minutes: 30 });
+eq('dnd timed hour (en)', B.parseIntent('do not disturb for 1 hour', NOW), { type: 'dnd', on: true, minutes: 60 });
+eq('dnd mic timed (en)', B.parseIntent('mute the microphone for 10 minutes', NOW), { type: 'dnd', on: true, minutes: 10 });
+eq('dnd timed (el)', B.parseIntent('μην ενοχλείς για 30 λεπτά', NOW), { type: 'dnd', on: true, minutes: 30 });
+eq('dnd plain unchanged', B.parseIntent('do not disturb', NOW), { type: 'dnd', on: true });
+
+{
+  const a = B.parseIntent('add a dentist appointment to my calendar tomorrow at 10 am', NOW);
+  eq('calendarAdd (en) type', a && a.type, 'calendarAdd');
+  ok('calendarAdd (en) title', a && /dentist/i.test(a.title), a && a.title);
+  ok('calendarAdd (en) tomorrow 10:00', a && new Date(a.atMs).getDate() === 18 && new Date(a.atMs).getHours() === 10, a && String(a.atMs));
+  const b = B.parseIntent('add meeting with the team to the calendar on friday at 3 pm', NOW);
+  eq('calendarAdd (en) meeting type', b && b.type, 'calendarAdd');
+  const c = B.parseIntent('πρόσθεσε ραντεβού οδοντίατρο στο ημερολόγιο αύριο στις 10', NOW);
+  eq('calendarAdd (el) type', c && c.type, 'calendarAdd');
+  ok('calendarAdd (el) tomorrow 10:00', c && new Date(c.atMs).getDate() === 18 && new Date(c.atMs).getHours() === 10, c && String(c.atMs));
+  const d = B.parseIntent('add a dentist appointment to my calendar', NOW);
+  eq('calendarAdd needs when', d && d.needWhen, true);
+  eq('calendarAdd needWhen type', d && d.type, 'calendarAdd');
+  const e = B.parseIntent("what's on my calendar tomorrow", NOW);
+  eq('calendar read unchanged', e && e.type, 'calendar');
+}
+
 console.log(`\nbrain.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

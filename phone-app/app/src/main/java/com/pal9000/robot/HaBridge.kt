@@ -137,6 +137,7 @@ class HaBridge(private val host: BridgeHost) {
             "notify" -> io.execute { haNotify(requestId, p) }
             "notifyTargets" -> io.execute { haNotifyTargets(requestId) }
             "calendar" -> io.execute { haCalendar(requestId, p) }
+            "calendar_create" -> io.execute { haCalendarCreate(requestId, p) }
             else -> resolve(requestId, false, err("unknown ha action"))
         }
     }
@@ -535,13 +536,21 @@ class HaBridge(private val host: BridgeHost) {
             val body = JSONObject()
             if (ids.length() > 0) body.put("entity_id", ids)
             if (service == "set_temperature") body.put("temperature", p.optInt("value", 21))
+            // Round 2: light dimming — HA takes brightness 0-255, not a raw value.
+            if (domain == "light" && p.has("value")) {
+                val v = p.optInt("value", -1)
+                if (v in 0..100) body.put("brightness", (v * 255 + 50) / 100)
+            }
+            if (domain == "light") {
+                p.optString("color", "").trim().takeIf { it.isNotBlank() }?.let { body.put("color_name", it) }
+            }
             // Payload fields a service needs beyond the entity (todo/add_item's
             // text, notify's message, …). Without these the app could call the
             // service but had nowhere to put the words.
             p.optString("item", "").trim().takeIf { it.isNotBlank() }?.let { body.put("item", it) }
             p.optString("message", "").takeIf { it.isNotBlank() }?.let { body.put("message", it) }
             p.optString("title", "").takeIf { it.isNotBlank() }?.let { body.put("title", it) }
-            p.optInt("value", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE && service != "set_temperature" }?.let { body.put("value", it) }
+            p.optInt("value", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE && service != "set_temperature" && domain != "light" }?.let { body.put("value", it) }
             p.optJSONObject("data")?.let { d -> d.keys().forEach { k -> body.put(k, d.get(k)) } }
             conn = haConn("$base/api/services/$domain/$service", "POST", body.toString())
             val code = conn.responseCode
@@ -848,8 +857,8 @@ class HaBridge(private val host: BridgeHost) {
                 set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
                 set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
             }.timeInMillis
-            val start = haIso(midnight + startDay * dayMs)
-            val end = haIso(midnight + (startDay + days) * dayMs)
+            val start = haIsoOffset(midnight + startDay * dayMs)
+            val end = haIsoOffset(midnight + (startDay + days) * dayMs)
             val events = JSONArray()
             for (i in 0 until ids.length()) {
                 val id = ids.getString(i)
@@ -892,9 +901,63 @@ class HaBridge(private val host: BridgeHost) {
      *  sends location:null on events without one, so treat null as absent.
      *  Moved to PalJson — see PalJsonTest. */
 
+    /** Calendar create: POST calendar.create_event {entity_id, summary,
+     *  start_date_time, end_date_time} on the first matching calendar. */
+    fun haCalendarCreate(requestId: String, p: JSONObject) {
+        val base = haPrefs().getString("url", "") ?: ""
+        if (base.isBlank()) { resolve(requestId, false, err("home assistant not configured")); return }
+        val now = System.currentTimeMillis()
+        if (now < haBannedUntil) { resolve(requestId, false, err("home assistant has banned ${localIp()} (retry in ${((haBannedUntil - now) / 60000 + 1)} min).")); return }
+        val summary = p.optString("summary", "").trim()
+        val startMs = p.optLong("startMs", 0L)
+        val endMs = p.optLong("endMs", startMs + 3600000L)
+        if (summary.isBlank() || startMs <= 0) { resolve(requestId, false, err("calendar create needs summary and start")); return }
+        var conn: HttpURLConnection? = null
+        try {
+            val arr = haStatesRaw(base)
+            val target = p.optString("target", "").trim()
+            val ids = if (target.isBlank()) {
+                val all = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val id = arr.getJSONObject(i).optString("entity_id")
+                    if (id.startsWith("calendar.")) { all.put(id); break }
+                }
+                all
+            } else haResolveIds(arr, "calendar", target)
+            if (ids.length() == 0) { resolve(requestId, false, err("no calendar in home assistant")); return }
+            val body = JSONObject()
+                .put("entity_id", JSONArray().put(ids.getString(0)))
+                .put("summary", summary)
+                .put("start_date_time", haIsoOffset(startMs))
+                .put("end_date_time", haIsoOffset(endMs))
+            conn = haConn("$base/api/services/calendar/create_event", "POST", body.toString())
+            val code = conn.responseCode
+            if (code == 403) {
+                haBannedUntil = System.currentTimeMillis() + 30L * 60 * 1000
+                resolve(requestId, false, err("Home Assistant has banned ${localIp()}. Clear ip_bans.yaml or change the phone's IP, then restart HA.")); return
+            }
+            if (code !in 200..299) {
+                val msg = try { conn.errorStream?.readBytes()?.decodeToString() ?: "" } catch (e: Exception) { "" }
+                resolve(requestId, false, err("home assistant answered $code ${msg.take(120)}")); return
+            }
+            haRead(conn)
+            Diag.add("home assistant: calendar.create_event → ${ids.getString(0)} '$summary'")
+            resolve(requestId, true, JSONObject().put("created", true)
+                .put("entity", ids.getString(0)).put("summary", summary).toString())
+        } catch (e: Exception) {
+            Log.w(TAG, "[HA] calendar create failed: ${e.message}")
+            resolve(requestId, false, err(e.message ?: "home assistant unreachable"))
+        } finally { try { conn?.disconnect() } catch (e: Exception) { } }
+    }
+
     fun haIso(ms: Long): String =
         java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
             .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
+
+    /** ISO-8601 with the real local offset, for calendar.create_event
+     *  start_date_time/end_date_time (HA expects local wall time + offset). */
+    fun haIsoOffset(ms: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).format(java.util.Date(ms))
 
     /** Lowercase + strip accents so "κουζίνα" matches "Kouzina"/"Κουζίνα". */
     fun haNormalize(s: String): String =

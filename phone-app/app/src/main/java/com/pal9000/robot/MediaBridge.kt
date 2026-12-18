@@ -188,6 +188,31 @@ class MediaBridge(private val host: BridgeHost) {
     }
     fun media(requestId: String, p: JSONObject) {
         val op = p.optString("op", "play")
+        // Round 2: status / shuffle / repeat need the live session, no key fallback.
+        if (op == "status") {
+            val s = mediaSessionBridge.nowPlaying()
+            resolve(requestId, true, JSONObject()
+                .put("state", s["state"] ?: "unknown")
+                .put("title", s["title"] ?: "")
+                .put("artist", s["artist"] ?: "")
+                .put("album", s["album"] ?: "")
+                .put("app", s["app"] ?: "")
+                .put("shuffle", s["shuffle"] ?: false)
+                .put("repeat", s["repeat"] ?: false)
+                .toString())
+            return
+        }
+        if (op == "shuffle" || op == "repeat") {
+            val on: Boolean? = if (p.has("on") && !p.isNull("on")) p.optBoolean("on") else null
+            val resulting = if (op == "shuffle") mediaSessionBridge.setShuffle(on)
+                            else mediaSessionBridge.setRepeat(on)
+            if (resulting == null) {
+                resolve(requestId, false, err("no media session to $op"))
+            } else {
+                resolve(requestId, true, JSONObject().put("op", op).put("on", resulting).toString())
+            }
+            return
+        }
         // "Pause the music" must stay paused when she finishes the reply —
         // don't let the after-speech resume undo the user's own command. The
         // parked wake loop has to forget it too, or the next listen cycle

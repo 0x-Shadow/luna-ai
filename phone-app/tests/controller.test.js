@@ -45,7 +45,10 @@ eq('calendarText empty (el, startDay=1)', C.calendarText({ events: [], startDay:
 /* ── T9: timerListText ────────────────────────────────────────── */
 eq('timerListText empty (en)', C.timerListText([], 0, 'en'), 'No timers are running.');
 eq('timerListText empty (el)', C.timerListText([], 0, 'el'), 'Δεν τρέχει κανένα χρονόμετρο.');
-eq('timerListText (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en'), 'Pasta, 5 minutes left — Call mom, 2 minutes left.');
+eq('timerListText (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en'), 'Pasta, 4 minutes 30 seconds left — Call mom, 2 minutes left.');
+eq('timerListText seconds precise', C.timerListText([{title:'Eggs', remainingMs: 45000}], 0, 'en'), 'Eggs, 45 seconds left.');
+eq('timerListText ignores alarms', C.timerListText([{title:'Wake', kind:'alarm', remainingMs: 60000}], 0, 'en'), 'No timers are running.');
+eq('remainingText 90s (el)', C.remainingText(90000, 'el'), '1 λεπτό 30 δευτερόλεπτα απομένουν');
 eq('timerListText nearest (en)', C.timerListText([{title:'Pasta', remainingMs: 270000}, {title:'Call mom', remainingMs: 120000}], 0, 'en', true), 'Call mom, 2 minutes left.');
 eq('timerListText (el)', C.timerListText([{title:'Καφές', remainingMs: 60000}], 0, 'el'), 'Καφές, 1 λεπτό απομένει.');
 
@@ -93,5 +96,83 @@ globalThis.Bridge = { call: async () => ({}) };
   eq('abortAll clears streamSink', C.state.streamSink, null);
 }
 
-console.log(`controller.test: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+/* ── Round 2: schedule list / now playing / COMMAND_QUIET_MS ──── */
+{
+  const items = [
+    { title: 'Wake up', kind: 'alarm', atMs: 60000, remainingMs: 60000 },
+    { title: 'Pasta', kind: 'timer', atMs: 120000, remainingMs: 120000 },
+    { title: 'Call mom', kind: 'reminder', atMs: 300000, remainingMs: 300000 },
+  ];
+  eq('scheduleListText alarms', C.scheduleListText(items, 'alarm', 0, 'en'), 'Wake up, in 1 minute.');
+  eq('scheduleListText reminders', C.scheduleListText(items, 'reminder', 0, 'en'), 'Call mom, in 5 minutes.');
+  eq('scheduleListText empty (el)', C.scheduleListText([], 'alarm', 0, 'el'), 'Δεν έχεις ξυπνητήρια.');
+  eq('scheduleListText empty (en)', C.scheduleListText(items.filter(i => i.kind === 'timer'), 'alarm', 0, 'en'), 'You have no alarms set.');
+}
+eq('nowPlayingText track', C.nowPlayingText({ title: 'Song', artist: 'Singer', state: 'playing' }, 'en'), 'Playing "Song by Singer".');
+eq('nowPlayingText paused', C.nowPlayingText({ title: 'Song', state: 'paused' }, 'en'), '"Song" is paused.');
+eq('nowPlayingText nothing', C.nowPlayingText({ state: 'unknown' }, 'en'), 'Nothing is playing right now.');
+eq('nowPlayingText shuffle (el)', C.nowPlayingText({ title: 'Τραγούδι', state: 'playing', shuffle: true }, 'el'), 'Παίζει: Τραγούδι. Το ανακάτεμα είναι ανοιχτό.');
+
+{
+  // Regression: resetCommandQuiet used a bare COMMAND_QUIET_MS (ReferenceError).
+  let threw = null;
+  try { C.state.pendingCommandText = 'turn on the lights'; C.resetCommandQuiet(); } catch (e) { threw = e; }
+  ok('resetCommandQuiet does not throw', threw === null, threw && String(threw));
+  if (C.state.commandQuietTimer) clearTimeout(C.state.commandQuietTimer);
+  C.state.commandQuietTimer = null;
+}
+
+/* ── Round 3: web search parsing + spoken alert finishes ──────── */
+{
+  const DDG = "<a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&amp;rut=x\" class='result-link'>Example &amp; Title</a>"
+    + "<td class='result-snippet'>A snippet about example.</td>"
+    + "<a href=\"https://direct.example.org/a\" class=\"result-link\">Direct Hit</a>"
+    + "<td class=\"result-snippet\">Second snippet.</td>";
+  const res = C.parseSearchResults(DDG, 8);
+  eq('searchResults count', res.length, 2);
+  eq('searchResults uddg decoded', res[0].url, 'https://example.com/page');
+  eq('searchResults title decoded', res[0].title, 'Example & Title');
+  eq('searchResults domain', res[0].domain, 'example.com');
+  eq('searchResults snippet paired', res[1].snippet, 'Second snippet.');
+  eq('searchResults empty on junk', C.parseSearchResults('<p>nothing</p>', 8), []);
+}
+eq('alertDone timer (en)', C.alertDoneText({ kind: 'timer', title: 'Pasta' }, 'en'), 'Your timer "Pasta" is finished.');
+eq('alertDone timer (el)', C.alertDoneText({ kind: 'timer', title: 'Ζυμαρικά' }, 'el'), 'Το χρονόμετρό σου τελείωσε: Ζυμαρικά.');
+eq('alertDone alarm (en)', C.alertDoneText({ kind: 'alarm', title: 'Wake up' }, 'en'), 'Alarm going off: Wake up.');
+eq('alertDone reminder (en)', C.alertDoneText({ kind: 'reminder', title: 'Call mom' }, 'en'), 'Reminder: Call mom.');
+
+/* ── Round 4 (Phase A): lock/cover always confirm ─────────────── */
+(async () => {
+  globalThis.PALBrain = require(path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'brain.js'));
+  const haCalls = [];
+  globalThis.Bridge = {
+    has: () => true,
+    call: async (m, p) => { if (m === 'ha') haCalls.push(p); return {}; },
+    on: () => {},
+  };
+  C.attach({
+    appState: 'idle', wakeTurnConsumed: false, wakeLoopOn: false,
+    showThinking: () => {}, showTranscript: () => {}, showReply: () => {},
+    showCard: () => {}, setState: () => {}, setMood: () => {},
+    moodFromText: () => 'happy', noteActivity: () => {},
+    startWakeLoop: () => {}, stopWakeLoop: () => {},
+    isNative: () => false,
+    voiceLang: () => 'en-US', voiceCfg: () => ({}), hermesCfg: () => ({}),
+    uiCfg: () => ({ confirmLevel: 'destructive' }),
+    setUiPatch: () => {}, setMusicFace: () => {}, tabyFace: () => {},
+    showDisplay: () => {}, closeDisplay: () => {},
+    screenSnapshot: async () => ({ elements: [], topPackage: '' }),
+    tr: (el, en) => en,
+  });
+  await C.executeLocal({ type: 'ha', domain: 'lock', service: 'unlock', target: 'front door' }, 'unlock the front door');
+  eq('lock held for confirmation', haCalls.length, 0);
+  ok('lock pendingConfirm set', !!C.state.pendingConfirm);
+  C.handleUtterance('yes');
+  await new Promise(r => setTimeout(r, 20));
+  eq('lock executed after yes', haCalls.length, 1);
+  haCalls.length = 0;
+  await C.executeLocal({ type: 'ha', domain: 'light', service: 'turn_on', target: 'kitchen' }, 'turn on the kitchen lights');
+  eq('light executes immediately at destructive level', haCalls.length, 1);
+  console.log(`controller.test: ${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.log('controller async section crashed:', e); process.exit(1); });

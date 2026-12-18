@@ -469,6 +469,26 @@
           <input type="range" id="dimMin" min="0" max="30" step="1" value="0">
         </div>
       </div>
+
+      <div class="divider"></div>
+
+      <div class="sliders">
+        <div class="slider">
+          <div class="head"><span>Confirm actions</span></div>
+          <select id="set-confirm">
+            <option value="none">Never</option>
+            <option value="destructive">Destructive only</option>
+            <option value="all">Always</option>
+          </select>
+        </div>
+        <div class="slider">
+          <div class="head"><span>Face style</span></div>
+          <select id="set-face">
+            <option value="taby">Taby (animations)</option>
+            <option value="loona">Loona (drawn)</option>
+          </select>
+        </div>
+      </div>
     </section>
 
     <!-- 4 · permissions + tools -->
@@ -715,6 +735,9 @@
       $('hermes-path').value = s.hermes.pathPrefix || '';
       $('hermes-key-fast').value = s.hermes.keyFast || '';
       $('hermes-model-fast').value = s.hermes.modelFast || '';
+      // Keys are write-only now: state never carries them back.
+      $('hermes-key').placeholder = s.hermes.hasKey ? '•••••••• (saved — type to replace)' : 'Bearer key';
+      $('hermes-key-fast').placeholder = s.hermes.hasKeyFast ? '•••••••• (saved — type to replace)' : 'Bearer key';
     }
     var hp = $('hermes-pill');
     if (s.hermes.reachable) {
@@ -763,6 +786,8 @@
       setRange('face', u.face || 1, 2, 'x');
       setRange('timeout', u.timeout || 12, 0, 's');
       setRange('dimMin', u.dimMin || 0, 0, 'min');
+      $('set-confirm').value = u.confirmLevel || 'destructive';
+      $('set-face').value = u.faceStyle === 'loona' ? 'loona' : 'taby';
     }
 
     paintPerms(s.permissions);
@@ -1098,7 +1123,9 @@
       pitch: parseFloat($('pitch').value),
       face: parseFloat($('face').value),
       timeout: parseInt($('timeout').value, 10),
-      dimMin: parseInt($('dimMin').value, 10)
+      dimMin: parseInt($('dimMin').value, 10),
+      confirmLevel: $('set-confirm').value,
+      faceStyle: $('set-face').value
     };
   }
 
@@ -1117,7 +1144,7 @@
     }, 320);
   }
 
-  ['set-wake', 'set-chime', 'set-clock', 'set-keep', 'set-kiosk'].forEach(function (id) {
+  ['set-wake', 'set-chime', 'set-clock', 'set-keep', 'set-kiosk', 'set-confirm', 'set-face'].forEach(function (id) {
     $(id).addEventListener('change', pushUi);
   });
 

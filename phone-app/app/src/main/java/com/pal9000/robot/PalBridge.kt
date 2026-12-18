@@ -91,7 +91,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
             "openSetup", "panel", "reminder", "alarm", "timer", "search", "setAppAccess",
             "settings", "setup", "speak", "status", "sttState", "stopListen", "stopSpeak",
             "stream", "torch", "transcribe", "url", "vibrate", "volume", "voice", "voices",
-            "youtube", "spotify", "timerList", "timerCancel", "bargein"
+            "youtube", "spotify", "timerList", "timerCancel", "bargein", "snooze", "stopAlert"
         )
 
         /** Home Assistant domains voice/panel commands may call. Deliberately
@@ -162,7 +162,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         "voices" to { id, p -> voices(id, p) },
         "transcribe" to { id, p -> transcribe(id, p) },
         "display" to { id, p -> display(id, p) },
-        "panel" to { id, p -> resolve(id, true, JSONObject().put("url", panelUrl).put("running", panelUrl.isNotBlank()).toString()) },
+        "panel" to { id, p -> resolve(id, true, JSONObject().put("url", panelUrl).put("running", panelUrl.isNotBlank()).put("token", panelToken).toString()) },
         "eval" to { id, p -> val r = evalInPage(p.optString("js", "")); resolve(id, r != null, JSONObject().put("result", r ?: "").toString()) },
         "stopSpeak" to { id, p -> stopSpeak(); resolve(id, true, "{}") },
         "sttState" to { id, p -> resolve(id, true, JSONObject().put("mode", listenMode).put("recognizer", speech != null).put("callbacksAgo", System.currentTimeMillis() - lastCallbackAt).put("media", externalMediaPlaying()).put("micBusy", looksMicStarved()).put("turn", capturing).toString()) },
@@ -171,6 +171,8 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
         "timer" to { id, p -> scheduleBridge.schedule(id, "timer", p) },
         "timerList" to { id, p -> scheduleBridge.timerList(id) },
         "timerCancel" to { id, p -> scheduleBridge.timerCancel(id, p) },
+        "snooze" to { id, p -> scheduleBridge.snooze(id, p) },
+        "stopAlert" to { id, _ -> scheduleBridge.stopAlert(id) },
         "bargein" to { id, p -> bargein(id, p) },
         "cancel" to { id, p -> scheduleBridge.cancel(id, p) },
         "torch" to { id, p -> deviceBridge.torch(id, p) },
@@ -251,6 +253,7 @@ class PalBridge(private val ctx: Context, private val emit: (String) -> Unit) : 
     /** Set by MainActivity: evaluate JS in the page and return its result. */
     @Volatile var jsEval: ((String, (String?) -> Unit) -> Unit)? = null
     @Volatile var panelUrl: String = ""
+    @Volatile var panelToken: String = ""
 
     fun evalInPage(js: String, timeoutMs: Long = 4000): String? {
         val runner = jsEval ?: return null
