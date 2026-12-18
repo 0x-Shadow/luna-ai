@@ -22,3 +22,6 @@ docs/superpowers/
 
 # Phone app Termux local config
 phone/serv-acc.json
+
+# Isolated worktrees
+.worktrees/

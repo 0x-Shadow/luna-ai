@@ -131,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         if (srv != null) {
             srv.bridge = bridge!!
             bridge!!.panelUrl = srv.url()
+            bridge!!.panelToken = srv.panelToken()
         }
 
         // Start TTS shortly after launch: first-init costs seconds, so the

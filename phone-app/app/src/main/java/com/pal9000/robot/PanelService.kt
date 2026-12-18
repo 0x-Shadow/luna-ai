@@ -80,11 +80,12 @@ class PanelService : Service() {
         val bridge = app.bridge ?: return
         val srv = app.startServer(bridge)
         bridge.panelUrl = srv.url()
+        bridge.panelToken = srv.panelToken()
         if (srv.port > 0) {
             val mgr = getSystemService(NotificationManager::class.java)
-            // Show the tokenized link so the token can be recovered from the
-            // notification if it's ever lost (panel otherwise shows "offline").
-            mgr?.notify(NOTIF_ID, buildNotification(srv.tokenizedUrl()))
+            // Plain URL only — the token lives on the robot's settings
+            // screen, not in a lock-screen notification.
+            mgr?.notify(NOTIF_ID, buildNotification(srv.url()))
         }
         Log.d(TAG, "[Panel] service attached, url=${srv.tokenizedUrl()}")
     }

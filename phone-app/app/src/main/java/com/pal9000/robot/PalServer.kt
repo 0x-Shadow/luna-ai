@@ -46,8 +46,30 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
 
     // ── access control ──
     private fun prefs() = ctx.getSharedPreferences("pal_panel", Context.MODE_PRIVATE)
-    private fun panelToken(): String = prefs().getString("token", "") ?: ""
+    fun panelToken(): String = prefs().getString("token", "") ?: ""
     private fun setPanelToken(t: String) { prefs().edit().putString("token", t).apply() }
+
+    /** Hermes config for /api/state: keys never leave the device in state
+     *  JSON — the panel gets hasKey booleans and write-only key fields. */
+    private fun maskedHermes(hermes: JSONObject): JSONObject {
+        val out = JSONObject(hermes.toString())
+        val hasKey = out.optString("key", "").isNotBlank(); out.remove("key")
+        val hasKeyFast = out.optString("keyFast", "").isNotBlank(); out.remove("keyFast")
+        return out.put("hasKey", hasKey).put("hasKeyFast", hasKeyFast)
+            .put("reachable", hermesOk).put("models", hermesModels)
+    }
+
+    /** The panel APIs are never unauthenticated: generate a token on first
+     *  start when none exists (shown on the robot's own settings screen). */
+    fun ensurePanelToken(): String {
+        var t = panelToken()
+        if (t.isBlank()) {
+            t = PalJson.generateTokenHex()
+            setPanelToken(t)
+            Log.d(TAG, "[Panel] generated access token (see robot settings)")
+        }
+        return t
+    }
     private fun blockedIps(): MutableSet<String> =
         (prefs().getStringSet("blocked", emptySet()) ?: emptySet()).toMutableSet()
     private fun blockIp(ip: String) { val s = blockedIps(); s.add(ip); prefs().edit().putStringSet("blocked", s).apply() }
@@ -62,6 +84,7 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
 
     fun start(): Int {
         if (running) return port
+        ensurePanelToken()
         for (p in FIRST_PORT..LAST_PORT) {
             try {
                 val ss = ServerSocket()
@@ -71,10 +94,9 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
                 running = true
                 port = p
                 thread(name = "pal-panel", isDaemon = true) { acceptLoop(ss) }
-                // Log the tokenized URL so logcat always hands back a
-                // ready-to-open link — without it a forgotten panel token
-                // leaves the page stuck on "offline" with no way to recover.
-                Log.d(TAG, "[Panel] listening on ${tokenizedUrl()}")
+                // Never log the token itself; it is shown on the robot's
+                // own settings screen (physical access = owner).
+                Log.d(TAG, "[Panel] listening on ${url()}")
                 return p
             } catch (e: Exception) {
                 Log.w(TAG, "[Panel] port $p unavailable: ${e.message}")
@@ -159,23 +181,21 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
                 // ── route matching ──
                 val isPublicPage = method == "GET" && (path == "/" || path == "/index.html")
 
-                // ── access control (skipped for the public panel page;
-                //    API endpoints still require ?t or x-panel-token) ──
+                // ── access control (skipped only for the public panel page;
+                //    every API endpoint requires the token, always) ──
                 if (!isPublicPage) {
-                    val token = panelToken()
-                    if (token.isNotBlank()) {
-                        if (clientIp in blockedIps()) {
-                            val out = sock.getOutputStream()
-                            respond(out, 403, "text/html; charset=utf-8",
-                                "<h1>403</h1><p>This device is blocked.</p>")
-                            return
-                        }
-                        val provided = queryParam(query, "t") ?: headers["x-panel-token"]
-                        if (provided != token) {
-                            val out = sock.getOutputStream()
-                            respond(out, 401, "text/html; charset=utf-8", unauthorizedPage())
-                            return
-                        }
+                    val token = ensurePanelToken()
+                    if (clientIp in blockedIps()) {
+                        val out = sock.getOutputStream()
+                        respond(out, 403, "text/html; charset=utf-8",
+                            "<h1>403</h1><p>This device is blocked.</p>")
+                        return
+                    }
+                    val provided = queryParam(query, "t") ?: headers["x-panel-token"]
+                    if (!PalJson.ctEquals(provided, token)) {
+                        val out = sock.getOutputStream()
+                        respond(out, 401, "text/html; charset=utf-8", unauthorizedPage())
+                        return
                     }
                 }
                 // track connected clients
@@ -271,7 +291,7 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
             val cached = cachedState?.let { try { JSONObject(it) } catch (e: Exception) { null } }
             val liveJson = evalJson(
                 "(function(){try{return JSON.stringify({" +
-                    "hermes:hermesCfg(),voice:voiceCfg(),ui:uiCfg(),state:appState,turn:turnActive,loop:wakeLoopOn,latency:lastHermesLatency," +
+                    "hermes:hermesCfg(),voice:voiceCfg(),ui:uiCfg(),routines:routineCfg(),state:appState,turn:turnActive,loop:wakeLoopOn,latency:lastHermesLatency," +
                     "address:(document.getElementById('cfg-url')||{}).value||''});}catch(e){return JSON.stringify({error:String(e)})}})()"
             )
             val live = liveJson != null && liveJson.length() > 0
@@ -309,9 +329,7 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
                     .put("ip", localIp())
                     .put("port", port)
                     .put("panel", url()))
-                .put("hermes", JSONObject(hermes.toString())
-                    .put("reachable", hermesOk)
-                    .put("models", hermesModels))
+                .put("hermes", maskedHermes(hermes))
                 .put("voice", JSONObject(voice.toString())
                     .put("ttsEngine", voices.optString("engine"))
                     .put("ttsLang", voices.optString("current"))
@@ -352,7 +370,9 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
         // ── access control (server-side) ──
         val access = cfg.optJSONObject("access")
         if (access != null) {
-            if (access.has("token")) setPanelToken(access.optString("token", ""))
+            // Blanks never clear the token (auth is always on now).
+            val newToken = access.optString("token", "")
+            if (access.has("token") && newToken.isNotBlank()) setPanelToken(newToken)
             val block = access.optString("block", "")
             if (block.isNotBlank()) blockIp(block)
             val unblock = access.optString("unblock", "")
@@ -364,6 +384,10 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
         val voice = cfg.optJSONObject("voice")
         val js = StringBuilder("(function(){try{")
         if (hermes != null && hermes.length() > 0) {
+            // Blank key fields mean "unchanged" (state JSON never sends keys
+            // back, so the panel fields are always blank on load).
+            if (hermes.optString("key", "").isBlank()) hermes.remove("key")
+            if (hermes.optString("keyFast", "").isBlank()) hermes.remove("keyFast")
             js.append("var h=hermesCfg();Object.assign(h,").append(hermes.toString()).append(");")
             js.append("localStorage.setItem('pal.hermes',JSON.stringify(h));")
         }
@@ -371,13 +395,27 @@ class PalServer(private val ctx: Context, var bridge: PalBridge) {
             js.append("var v=voiceCfg();Object.assign(v,").append(voice.toString()).append(");")
             js.append("localStorage.setItem('pal.voice',JSON.stringify(v));")
         }
+        val weather = cfg.optJSONObject("weather")
+        if (weather != null && weather.length() > 0) {
+            js.append("var w=weatherCfg();Object.assign(w,").append(weather.toString()).append(");")
+            js.append("localStorage.setItem('pal.weather',JSON.stringify(w));")
+        }
         val ui = cfg.optJSONObject("ui")
         if (ui != null && ui.length() > 0) {
             js.append("var u=uiCfg();Object.assign(u,").append(ui.toString()).append(");")
             js.append("localStorage.setItem('pal.ui',JSON.stringify(u));applyUi();")
         }
+        val routines = cfg.optJSONObject("routines")
+        if (routines != null && routines.length() > 0) {
+            js.append("var rt=routineCfg();Object.assign(rt,").append(routines.toString()).append(");")
+            js.append("localStorage.setItem('pal.routines',JSON.stringify(rt));")
+        }
+        val news = cfg.optJSONObject("news")
+        if (news != null && news.length() > 0) {
+            js.append("var n=newsCfg();Object.assign(n,").append(news.toString()).append(");")
+            js.append("localStorage.setItem('pal.news',JSON.stringify(n));")
+        }
         js.append("applyVoiceConfig();")
-        js.append("if(typeof socket!=='undefined'&&socket)socket.disconnect();")
         js.append("return 'saved';}catch(e){return 'error: '+e}})()")
         val result = evalString(js.toString())
         hermesCheckedAt = 0

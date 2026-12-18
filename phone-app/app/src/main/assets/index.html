@@ -9,10 +9,11 @@
     <!-- deferred + guarded: a dead CDN must not block the page boot (the
          inline script below runs during parse; local scripts stay sync so
          PALWake/PALBrain exist when it executes) -->
-    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js" defer onerror="console.warn('[Boot] face-api CDN unreachable — face tracking off')"></script>
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js" defer onerror="console.warn('[Boot] socket.io CDN unreachable — LAN socket off')"></script>
+    <script src="face-api/face-api.min.js"></script>
+    <script src="taby/index.js"></script>
     <script src="wake.js"></script>
     <script src="brain.js"></script>
+    <script src="controller.js"></script>
   <style>
     :root {
       --bg: #000000;
@@ -102,6 +103,21 @@
       transition: transform 0.55s cubic-bezier(0.34, 1.3, 0.64, 1);
       transform-origin: 50% 85%;
     }
+
+    /* ── Taby face pack (alternative face — see TABY_FACES in the script) ──
+       Same 8:5 box as the head, so the animations fill it exactly. */
+    .taby-face {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+      background: #000;
+    }
+    body.face-taby .taby-face { display: block; }
+    body.face-taby .face-layer { display: none; }
+    body.face-taby #zz { display: none; }
 
     /* ── Face states: stacked SVGs crossfaded by .active ─────────── */
     .eye-tracker {
@@ -332,6 +348,73 @@
       font-family: ui-monospace, 'SF Mono', Menlo, monospace;
     }
 
+    /* ── Echo-Show display panel: full-screen content worth seeing ── */
+    #show-panel {
+      position: fixed; inset: 0; z-index: 110;
+      display: none; align-items: center; justify-content: center;
+      background: rgba(2, 6, 10, 0.55);
+      backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    }
+    #show-panel.open { display: flex; }
+    #show-box {
+      width: min(700px, 94vw); max-height: 88vh; overflow-y: auto;
+      border-radius: 26px; padding: 20px 22px 22px;
+      background: linear-gradient(160deg, rgba(16, 26, 38, 0.97), rgba(6, 12, 20, 0.97));
+      border: 1px solid rgba(122, 211, 255, 0.35);
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+      color: #eaf6ff;
+      animation: showIn 0.28s ease both;
+    }
+    #show-box.done {
+      border-color: rgba(122, 211, 255, 0.85);
+      animation: showIn 0.28s ease both, donePulse 1.1s ease-in-out 0.3s infinite alternate;
+    }
+    @keyframes showIn { from { opacity: 0; transform: translateY(16px) scale(0.98); } to { opacity: 1; transform: none; } }
+    @keyframes donePulse {
+      from { box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7), 0 0 0 0 rgba(122, 211, 255, 0); }
+      to { box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7), 0 0 42px 6px rgba(122, 211, 255, 0.35); }
+    }
+    @media (prefers-reduced-motion: reduce) { #show-box { animation: none; } }
+    #show-head { display: flex; align-items: center; gap: 12px; }
+    #show-icon { font-size: 28px; line-height: 1; }
+    #show-title { flex: 1; font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
+    #show-close {
+      width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0;
+      border: 1px solid rgba(122, 211, 255, 0.4); background: rgba(122, 211, 255, 0.08);
+      color: #eaf6ff; font-size: 18px; cursor: pointer;
+    }
+    #show-body { margin-top: 14px; font-size: 16px; line-height: 1.45; }
+    .show-row { padding: 11px 4px; border-bottom: 1px solid rgba(122, 211, 255, 0.12); }
+    .show-row:last-child { border-bottom: none; }
+    .show-rowbtn {
+      display: block; width: 100%; text-align: left; cursor: pointer;
+      padding: 11px 4px; background: none; border: none; border-bottom: 1px solid rgba(122, 211, 255, 0.12);
+      color: #eaf6ff; font: inherit;
+    }
+    .show-rowbtn:last-child { border-bottom: none; }
+    .show-rowbtn:active { background: rgba(122, 211, 255, 0.12); }
+    .show-rtitle { font-weight: 600; font-size: 16px; }
+    .show-rsub { color: rgba(190, 225, 255, 0.66); font-size: 13px; margin-top: 2px; }
+    .show-bigtemp { font-size: 92px; font-weight: 200; line-height: 1.05; }
+    .show-sub { color: rgba(190, 225, 255, 0.72); font-size: 15px; }
+    .show-daily { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin-top: 16px; }
+    .show-day {
+      text-align: center; padding: 10px 4px; border-radius: 14px;
+      background: rgba(122, 211, 255, 0.07); border: 1px solid rgba(122, 211, 255, 0.14);
+      font-size: 14px; line-height: 1.5;
+    }
+    .show-day .dic { font-size: 24px; }
+    .show-count { font-size: 88px; font-weight: 200; text-align: center; font-variant-numeric: tabular-nums; line-height: 1.08; }
+    .show-bar { height: 10px; border-radius: 5px; background: rgba(122, 211, 255, 0.15); overflow: hidden; margin-top: 14px; }
+    .show-bar > div { height: 100%; background: var(--accent); width: 0%; transition: width 0.3s linear; }
+    .show-btns { display: flex; gap: 12px; margin-top: 18px; }
+    .show-btn {
+      flex: 1; min-height: 52px; border-radius: 16px; cursor: pointer;
+      border: 1px solid rgba(122, 211, 255, 0.45); background: rgba(122, 211, 255, 0.12);
+      color: #eaf6ff; font-size: 17px; font-weight: 600;
+    }
+    .show-btn:active { transform: scale(0.98); }
+
     /* ── Hidden config sheet (hold the bottom-left corner) ───────── */
     #config-hotspot {
       position: fixed;
@@ -339,6 +422,71 @@
       width: 68px; height: 68px;
       z-index: 120;
     }
+    /* ── Taby animation admin: browse and pin any bundled animation ── */
+    #anim-admin {
+      position: fixed;
+      inset: 0;
+      z-index: 210;
+      display: none;
+      flex-direction: column;
+      padding: 16px;
+      background: #05060a;
+      font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      color: #eaf6ff;
+    }
+    #anim-admin.open { display: flex; }
+    #anim-admin .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+    #anim-admin .bar h3 {
+      flex: 1;
+      margin: 0;
+      font-size: 13px;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      color: rgba(150, 214, 255, 0.8);
+    }
+    #anim-admin .bar button {
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(122, 211, 255, 0.4);
+      background: rgba(122, 211, 255, 0.14);
+      color: #eaf6ff;
+      font-family: inherit;
+      font-size: 12px;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+    }
+    #anim-grid {
+      flex: 1;
+      overflow-y: auto;
+      display: grid;
+      gap: 8px;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      padding-bottom: 12px;
+    }
+    .anim-tile {
+      min-height: 44px;
+      padding: 10px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.82);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.25;
+      text-align: left;
+    }
+    .anim-tile.on {
+      border-color: rgba(122, 211, 255, 0.85);
+      background: rgba(122, 211, 255, 0.18);
+      color: #fff;
+    }
+    #anim-admin .note {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.4);
+    }
+
     #config-panel {
       position: fixed;
       inset: 0;
@@ -443,6 +591,7 @@
   <div id="status-banner">Tap anywhere to enable camera &amp; microphone</div>
 
   <div class="robot-head" id="head">
+    <img class="taby-face" id="taby-face" alt="">
     <div class="face-layer" id="face-layer">
       <!-- Eyes: hand-drawn face states (35-expression style), crossfaded by
            .active; the tracker div slides them for gaze/saccades -->
@@ -595,6 +744,21 @@
         <option value="en-US">English</option>
       </select>
     </label>
+    <label>Face / Πρόσωπο
+      <select id="cfg-face">
+        <option value="loona">Loona</option>
+        <option value="taby">Taby</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="cfg-wake"> Wake word (mic closed when off)</label>
+    <label class="chk"><input type="checkbox" id="cfg-chime"> Chime on wake</label>
+    <label>Confirm actions / Επιβεβαίωση
+      <select id="cfg-confirm">
+        <option value="none">Never</option>
+        <option value="destructive">Destructive only</option>
+        <option value="all">Always</option>
+      </select>
+    </label>
     <label class="chk"><input type="checkbox" id="cfg-ond"> On-device only (audio never leaves the phone)</label>
     <label>Whisper (LAN)<input id="cfg-whisper" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://whisper.example.com:10300"></label>
     <label class="chk"><input type="checkbox" id="cfg-whisper-on"> Hear commands with whisper on the LAN</label>
@@ -610,11 +774,15 @@
       <button id="cfg-ha-find">Find server</button>
       <button id="cfg-ha-test">Test</button>
     </div>
+    <label>Send lists to<select id="cfg-ha-notify"><option value="">Auto (this phone)</option></select></label>
     <p id="cfg-ha-status">Home Assistant: not configured</p>
     <p style="opacity:.65;font-size:12px;margin:2px 0 8px">Token: Home Assistant app → Profile → Security → Long-lived access tokens.</p>
     <div class="row">
       <button id="cfg-save">Save</button>
       <button id="cfg-close">Close</button>
+    </div>
+    <div class="row">
+      <button id="cfg-anim">Animations</button>
     </div>
     <p id="cfg-hint">Hold the bottom-left corner for a second to reopen.</p>
     <p id="cfg-panel">Web panel: —</p>
@@ -628,7 +796,31 @@
     <pre id="cfg-diag-out"></pre>
   </div>
 
+  <div id="anim-admin">
+    <div class="bar">
+      <h3>Taby animations</h3>
+      <button id="anim-auto" type="button">Auto</button>
+      <button id="anim-close" type="button">Close</button>
+    </div>
+    <div id="anim-grid"></div>
+    <p class="note">Tap one to pin it — she keeps playing it until you press Auto.
+      Auto follows her state again. Animations by TRIIIS LABS (Taby Artwork Terms).</p>
+  </div>
+
   <div id="action-card"><span class="ic"></span><div><div class="t"></div><div class="d"></div></div></div>
+
+  <!-- Echo-Show style full-screen display: weather, web results, lists,
+       calendar, music, live timer countdown and the finished screen. -->
+  <div id="show-panel">
+    <div id="show-box">
+      <div id="show-head">
+        <span id="show-icon"></span>
+        <div id="show-title"></div>
+        <button id="show-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="show-body"></div>
+    </div>
+  </div>
   <div id="captions">
     <div id="thinking"></div>
     <div id="transcript"></div>
@@ -952,6 +1144,128 @@
       wakeStatus.classList.add('visible');
     }
 
+    /* ── Taby face pack ──
+     * Alternative face: the character animations from TRIIIS LABS' Physical
+     * Taby firmware (github.com/TRIIIS-LABS/firmware-taby). One looping GIF
+     * per state, mapped onto Loona's own state machine. See taby/NOTICE.txt
+     * for the attribution these terms require. */
+    const TABY_FACES = {
+      idle: 'idle_01_loop',
+      waking: 'listening_in',
+      listening: 'listening_loop',
+      thinking: 'working_loop',
+      speaking: 'talking_default_loop',
+      sleeping: 'sleeping_loop',
+      dead: 'relaxing_01_loop',
+      // Round 2 transient keys (not app states): music while idle, alert
+      // fired, error card. All clips already in the Taby pack.
+      music: 'listening_music_loop',
+      alert: 'confirmation',
+      error: 'no'
+    };
+    const tabyFaceEl = document.getElementById('taby-face');
+    function tabyFaceOn() { return uiCfg().faceStyle === 'taby'; }
+    let musicFace = false;          // media playing — idle shows the music clip
+    let tabyFlash = null;           // {name, until} transient clip (alert/error)
+    let tabyFlashTimer = null;
+    function flashTaby(name, ms) {
+      tabyFlash = { name: TABY_FACES[name] || name, until: Date.now() + (ms || 4000) };
+      setTabyFace(appState);
+      clearTimeout(tabyFlashTimer);
+      tabyFlashTimer = setTimeout(() => { tabyFlash = null; setTabyFace(appState); }, ms || 4000);
+    }
+    function setTabyFace(state) {
+      if (!tabyFaceEl || !tabyFaceOn()) return;
+      // A pinned animation (admin screen) wins over everything.
+      // Then a transient flash, then music-while-idle, then the state map.
+      let name = uiCfg().tabyAnim;
+      if (!name && tabyFlash && Date.now() < tabyFlash.until) name = tabyFlash.name;
+      if (!name && musicFace && state === 'idle') name = TABY_FACES.music;
+      if (!name) name = TABY_FACES[state] || TABY_FACES.idle;
+      const src = 'taby/' + name + '.gif';
+      if (tabyFaceEl.getAttribute('src') !== src) tabyFaceEl.setAttribute('src', src);
+    }
+    function setMusicFace(on) {
+      musicFace = !!on;
+      if (appState === 'idle') setTabyFace('idle');
+    }
+    function applyFaceStyle() {
+      const on = tabyFaceOn();
+      document.body.classList.toggle('face-taby', on);
+      if (on) setTabyFace(appState);
+      else if (tabyFaceEl) tabyFaceEl.removeAttribute('src');
+    }
+
+    /* ── animation admin ──
+     * Every animation in the packed index, tappable to pin on her face.
+     * Pinned id lives in pal.ui.tabyAnim; empty means "follow the state". */
+    const animAdminEl = document.getElementById('anim-admin');
+    const animGridEl = document.getElementById('anim-grid');
+    let tabyIndexPromise = null;
+
+    function loadTabyIndex() {
+      if (!tabyIndexPromise) {
+        // window.TABY_ANIMATIONS comes from taby/index.js: a plain script tag
+        // works from file://, while fetch() of a local asset is blocked.
+        const listed = (window.TABY_ANIMATIONS || []).slice();
+        tabyIndexPromise = Promise.resolve(
+          listed.length ? listed : Array.from(new Set(Object.values(TABY_FACES)))
+        );
+      }
+      return tabyIndexPromise;
+    }
+
+    function markPinnedTile() {
+      const pinned = uiCfg().tabyAnim || '';
+      animGridEl.querySelectorAll('.anim-tile').forEach(el => {
+        el.classList.toggle('on', el.dataset.id === pinned);
+      });
+    }
+
+    function openAnimAdmin() {
+      if (!animAdminEl) return;
+      animAdminEl.classList.add('open');
+      if (animGridEl.dataset.ready === '1') { markPinnedTile(); return; }
+      loadTabyIndex().then(ids => {
+        animGridEl.innerHTML = '';
+        ids.forEach(id => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'anim-tile';
+          b.dataset.id = id;
+          b.textContent = id.replace(/_/g, ' ');
+          b.addEventListener('click', () => pinAnim(id));
+          animGridEl.appendChild(b);
+        });
+        animGridEl.dataset.ready = '1';
+        markPinnedTile();
+      });
+    }
+
+    function pinAnim(id) {
+      const u = uiCfg();
+      u.faceStyle = 'taby';       // a Taby clip needs the Taby face on
+      u.tabyAnim = id;
+      localStorage.setItem('pal.ui', JSON.stringify(u));
+      applyUi();
+      closeAnimAdmin();
+    }
+
+    function clearPinnedAnim() {
+      const u = uiCfg();
+      u.tabyAnim = '';
+      localStorage.setItem('pal.ui', JSON.stringify(u));
+      applyUi();
+      closeAnimAdmin();
+    }
+
+    function closeAnimAdmin() {
+      if (animAdminEl) animAdminEl.classList.remove('open');
+    }
+    document.getElementById('cfg-anim').addEventListener('click', openAnimAdmin);
+    document.getElementById('anim-close').addEventListener('click', closeAnimAdmin);
+    document.getElementById('anim-auto').addEventListener('click', clearPinnedAnim);
+
     function setState(next) {
       if (appState === next) {
         // Re-entering idle must still re-arm the wake word, otherwise a turn
@@ -960,6 +1274,7 @@
         return;
       }
       appState = next;
+      setTabyFace(next);
       noteActivity();
       document.body.classList.toggle('state-sleeping', next === 'sleeping');
       document.body.classList.toggle('state-dead', next === 'dead');
@@ -1061,7 +1376,7 @@
     function finishWakeCollection() {
       clearTimeout(wakeCollectTimer);
       wakeCollectTimer = null;
-      if (!wakeFired || turnActive || appState !== 'waking') return;
+      if (!PALController.state.wakeFired || PALController.state.turnActive || appState !== 'waking') return;
       setState('listening');
       if (wakePartial) {
         wakeTurnConsumed = true;   // swallow the in-flight final of the same utterance
@@ -1073,7 +1388,7 @@
     function onWakeWord(trigger, tail) {
       const t = now();
       if (t - lastWake < 2500) return;
-      wakeFired = true;
+      PALController.state.wakeFired = true;
       if (appState === 'dead') return;
 
       // No gaze gate here: it used to silently drop every wake when the phone
@@ -1085,7 +1400,7 @@
       }
 
       lastWake = t;
-      wakeFiredAt = t;
+      PALController.state.PALController.state.wakeFiredAt = t;
       if (dimmed) { dimmed = false; Bridge.call('display', { dim: -1 }, 4000).catch(() => {}); }
       // Bring Loona to the foreground when woken while another app is open.
       Bridge.call('foreground', {}).catch(() => {});
@@ -1094,7 +1409,6 @@
       wakeArmed = false;
       setState('waking');
       if (uiCfg().chime !== false) playListenTone(true);
-      if (socket && socket.connected) socket.emit('wake_detected', { phrase: WAKE_PHRASE });
 
       wakePartial = (tail || '').trim();
       wakeTurnConsumed = false;
@@ -1354,7 +1668,7 @@
        ══════════════════════════════════════════════════════════════ */
 
     const video = document.getElementById('webcam');
-    const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
+    const MODEL_URL = 'face-api/weights';   // bundled (were CDN @master weights)
     // face-api loads deferred (a dead CDN must not block boot), so build the
     // options lazily — the inline script runs before the deferred tag.
     let detectorOptions = null;
@@ -1505,35 +1819,6 @@
       return 'happy';
     }
 
-    function playSound(url, text) {
-      if (currentAudio) {
-        const old = currentAudio;
-        currentAudio = null;
-        try { old.pause(); } catch (e) {}
-      }
-
-      const audio = new Audio(url);
-      currentAudio = audio;
-
-      audio.addEventListener('play', () => {
-        if (audio !== currentAudio) return;
-        setState('speaking');
-        setMood(moodFromText(text));
-      }, { once: true });
-
-      const finish = () => {
-        if (audio !== currentAudio) return;
-        if (appState === 'speaking') setState('idle');
-      };
-      audio.addEventListener('ended', finish);
-      audio.addEventListener('error', finish);
-
-      audio.play().catch(e => {
-        console.warn('[Audio] Playback prevented:', e);
-        finish();
-      });
-    }
-
     /* ══════════════════════════════════════════════════════════════
        6.5 LOONA BRAIN — native bridge, STT turns, Hermes, phone actions
        ══════════════════════════════════════════════════════════════ */
@@ -1640,6 +1925,38 @@
     const cfgHaUrl = document.getElementById('cfg-ha-url');
     const cfgHaToken = document.getElementById('cfg-ha-token');
     const cfgHaStatus = document.getElementById('cfg-ha-status');
+    const cfgHaNotify = document.getElementById('cfg-ha-notify');
+
+    // "Send me the list" goes to this notify service. Populated from HA so the
+    // names match exactly; Auto = the phone's own companion app.
+    function loadHaNotifyTargets(saved) {
+      Bridge.call('ha', { action: 'notifyTargets' }, 15000).then(r => {
+        const list = (r && r.targets) || [];
+        const want = saved != null ? saved : ((r && r.saved) || '');
+        cfgHaNotify.innerHTML = '';
+        const auto = document.createElement('option');
+        auto.value = '';
+        auto.textContent = 'Auto (this phone)';
+        cfgHaNotify.appendChild(auto);
+        list.forEach(t => {
+          const o = document.createElement('option');
+          o.value = t.service;
+          o.textContent = t.name + ' (' + t.service + ')';
+          cfgHaNotify.appendChild(o);
+        });
+        if (want && !list.some(t => t.service === want)) {
+          const o = document.createElement('option');
+          o.value = want;
+          o.textContent = want + ' (not in Home Assistant)';
+          cfgHaNotify.appendChild(o);
+        }
+        cfgHaNotify.value = want || '';
+        cfgHaNotify.dataset.loaded = '1';
+      }).catch(() => {
+        // HA unreachable: keep the old value and don't let Save overwrite it.
+        cfgHaNotify.value = saved || '';
+      });
+    }
 
     function openConfig() {
       const c = hermesCfg();
@@ -1658,17 +1975,26 @@
         cfgHaStatus.textContent = r.url
           ? (r.hasToken ? 'Home Assistant: configured' : 'Home Assistant: URL set, token missing')
           : 'Home Assistant: not configured';
+        loadHaNotifyTargets(r.notify || '');
       }).catch(() => { cfgHaStatus.textContent = 'Home Assistant: not reachable'; });
       const v = voiceCfg();
       document.getElementById('cfg-lang').value = v.lang;
       document.getElementById('cfg-ond').checked = !!v.onDevice;
       document.getElementById('cfg-whisper').value = v.whisper || '';
       document.getElementById('cfg-whisper-on').checked = v.whisperOn !== false;
+      document.getElementById('cfg-face').value = uiCfg().faceStyle === 'taby' ? 'taby' : 'loona';
+      document.getElementById('cfg-wake').checked = uiCfg().wake !== false;
+      document.getElementById('cfg-chime').checked = uiCfg().chime !== false;
+      document.getElementById('cfg-confirm').value = uiCfg().confirmLevel || 'destructive';
       cfgHint.textContent = 'Hold the bottom-left corner for a second to reopen.';
       const panelEl = document.getElementById('cfg-panel');
       if (isNative()) {
         Bridge.call('panel', {}, 4000)
-          .then(r => { panelEl.textContent = r && r.url ? 'Web panel: ' + r.url : 'Web panel: off'; })
+          .then(r => {
+            panelEl.textContent = r && r.url
+              ? 'Web panel: ' + r.url + (r.token ? ' · token: ' + r.token : '')
+              : 'Web panel: off';
+          })
           .catch(() => { panelEl.textContent = 'Web panel: off'; });
       } else {
         panelEl.textContent = 'Web panel: —';
@@ -1731,9 +2057,19 @@
         modelFast: (cfgModelFast.value || '').trim() || PALBrain.DEFAULT_CONFIG.modelFast
       };
       localStorage.setItem('pal.hermes', JSON.stringify(cfg));
+      // Face style is a look setting, not a voice one — keep it with the rest
+      // of pal.ui and apply it now so the switch is visible immediately.
+      const uiNow = uiCfg();
+      uiNow.faceStyle = document.getElementById('cfg-face').value === 'taby' ? 'taby' : 'loona';
+      uiNow.wake = document.getElementById('cfg-wake').checked;
+      uiNow.chime = document.getElementById('cfg-chime').checked;
+      uiNow.confirmLevel = document.getElementById('cfg-confirm').value || 'destructive';
+      localStorage.setItem('pal.ui', JSON.stringify(uiNow));
+      applyUi();
       // Home Assistant (native prefs — never written to localStorage so the
       // token can't leak into page storage the panel reads).
       const haPayload = { action: 'config', url: (cfgHaUrl.value || '').trim() };
+      if (cfgHaNotify.dataset.loaded) haPayload.notify = cfgHaNotify.value || '';
       if ((cfgHaToken.value || '').trim()) haPayload.token = cfgHaToken.value.trim();
       Bridge.call('ha', haPayload, 5000).then(r => {
         cfgHaStatus.textContent = r.url
@@ -1886,6 +2222,8 @@
         rate: 1,          // speech rate
         pitch: 1,         // speech pitch
         face: 1,          // face zoom
+        faceStyle: 'taby', // 'taby' (animations, follows her state) | 'loona' (drawn eyes)
+        tabyAnim: '',     // pinned Taby animation id; '' = follow her state
         clock: true,      // clock in the corner
         keepAwake: true,  // keep the screen on
         dimMin: 0,        // dim after N idle minutes (0 = never)
@@ -1902,10 +2240,25 @@
     function updateClock() {
       const el = document.getElementById('clock-chip');
       if (!el) return;
+      // Timed do-not-disturb expiry: wake back up when the window passes.
+      const u0 = uiCfg();
+      if (u0.dndUntil && u0.wake === false && Date.now() >= u0.dndUntil) {
+        const u = uiCfg();
+        u.wake = true; u.dndUntil = 0;
+        localStorage.setItem('pal.ui', JSON.stringify(u));
+        applyUi();
+      }
       if (!uiCfg().clock) { el.classList.remove('on'); return; }
       const d = new Date();
-      el.textContent = d.toLocaleTimeString(isGreek() ? 'el-GR' : 'en-US',
-        { hour: '2-digit', minute: '2-digit' });
+      const u1 = uiCfg();
+      if (u1.dndUntil && u1.wake === false && Date.now() < u1.dndUntil) {
+        const until = new Date(u1.dndUntil).toLocaleTimeString(isGreek() ? 'el-GR' : 'en-US',
+          { hour: '2-digit', minute: '2-digit' });
+        el.textContent = '🌙 ' + (isGreek() ? 'έως ' : 'until ') + until;
+      } else {
+        el.textContent = d.toLocaleTimeString(isGreek() ? 'el-GR' : 'en-US',
+          { hour: '2-digit', minute: '2-digit' });
+      }
       el.classList.add('on');
     }
 
@@ -1913,6 +2266,7 @@
       const u = uiCfg();
       const head = document.getElementById('head');
       if (head) head.style.zoom = String(u.face || 1);
+      applyFaceStyle();
       wakeEnabled = u.wake !== false;
       updateClock();
       if (isNative()) {
@@ -1954,7 +2308,9 @@
       reminder: '⏰', alarm: '⏱', timer: '⏲', torch: '🔦', brightness: '🔆',
       volume: '🔊', openApp: '📱', settings: '⚙️', battery: '🔋',
       dial: '📞', search: '🔎', youtube: '▶️', navigate: '🧭',
-      url: '🌐', media: '🎵', notify: '📌', cancel: '🚫', time: '🕒', date: '📅'
+      url: '🌐', media: '🎵', notify: '📌', cancel: '🚫', time: '🕒', date: '📅',
+      list: '🛒', ha: '🏠', help: '❓', calc: '🧮', dnd: '🤫', snooze: '💤',
+      scheduleList: '🗓', nowPlaying: '🎵'
     };
     const ACTION_LABEL = {
       reminder: ['Υπενθύμιση', 'Reminder'], alarm: ['Ξυπνητήρι', 'Alarm'],
@@ -1965,7 +2321,11 @@
       search: ['Αναζήτηση', 'Search'], youtube: ['YouTube', 'YouTube'],
       navigate: ['Πλοήγηση', 'Directions'], url: ['Σελίδα', 'Web page'],
       media: ['Μουσική', 'Media'], notify: ['Σημείωση', 'Note'],
-      cancel: ['Ακύρωση', 'Cancel'], time: ['Ώρα', 'Time'], date: ['Ημερομηνία', 'Date']
+      cancel: ['Ακύρωση', 'Cancel'], time: ['Ώρα', 'Time'], date: ['Ημερομηνία', 'Date'],
+      list: ['Λίστα', 'List'], ha: ['Σπίτι', 'Home'], help: ['Βοήθεια', 'Help'],
+      calc: ['Υπολογισμός', 'Calculation'], dnd: ['Μην ενοχλείς', 'Do not disturb'],
+      snooze: ['Αναβολή', 'Snooze'], scheduleList: ['Πρόγραμμα', 'Schedule'],
+      nowPlaying: ['Παίζει τώρα', 'Now playing']
     };
 
     let cardAction = null;
@@ -1979,11 +2339,17 @@
       cardEl.classList.add('visible');
       cardAction = action || null;
       cardEl.style.pointerEvents = cardAction ? 'auto' : 'none';
+      if (tone === 'err') flashTaby('error', 4000);
       clearTimeout(cardTimer);
       cardTimer = setTimeout(() => {
         cardEl.classList.remove('visible');
         cardAction = null;
-        pendingConfirm = null;   // a card that timed out must not eat a later "yes"
+        // A card that timed out must not eat a later "yes". The confirm lives
+        // in the controller state — the old bare `pendingConfirm = null` threw
+        // under 'use strict' and never cleared it.
+        if (typeof PALController !== 'undefined' && PALController.state) {
+          PALController.state.pendingConfirm = null;
+        }
         cardEl.style.pointerEvents = 'none';
       }, action ? 20000 : 9000);
     }
@@ -1996,515 +2362,233 @@
       if (a) a();
     });
 
-    // ── turn controller ──
-    let pendingWhen = null;    // {kind, partial} while asking "when?"
-    let pendingConfirm = null; // callback while waiting for a spoken "yes"
-    let resumeMediaAfterSpeech = false; // TTS takes audio focus and pauses the player
-    let turnActive = false;
-    let wakeFired = false;
-    let hermesHistory = [];
-    let activeHermesProfile = 'root';   // 'fast' | 'root' — which Hermes profile served the last turn
-    let wakeFiredAt = 0;                // timestamp when the wake word fired
-    let lastHermesLatency = null;       // ms of the last completed Hermes turn
+    /* ── Echo-Show display panel ──
+       Full-screen content (weather, web results, lists, calendar, music,
+       timer). All web text goes through textContent — never innerHTML. */
+    const showPanelEl = document.getElementById('show-panel');
+    const showBoxEl = document.getElementById('show-box');
+    const showIconEl = document.getElementById('show-icon');
+    const showTitleEl = document.getElementById('show-title');
+    const showBodyEl = document.getElementById('show-body');
+    let showData = null;
+    let showTickTimer = null;
+    let showAutoTimer = null;
 
-    function startTurn(tail) {
-      console.log('[Turn] start' + (tail ? ' tail="' + tail + '"' : ''));
-      turnActive = true;
-      showTranscript('');
-      stopWakeLoop();
-      if (tail && tail.trim()) {           // "loona put a reminder" in one breath
-        setTimeout(() => handleUtterance(tail.trim()), 400);
-        return;
-      }
-      showTranscript('…');
-      // Whisper on the LAN hears Greek far better than the Google recognizer,
-      // and the audio never leaves the house. Fall back to Google if it is
-      // unreachable or hears nothing.
-      const vc = voiceCfg();
-      const whisperUsable = vc.whisperOn !== false && vc.stt !== 'google' &&
-        !!(vc.whisper && String(vc.whisper).trim());   // no URL → no dead air
-      if (isNative() && whisperUsable) {
-        sttPending = true;
-        Bridge.call('listen', {
-          mode: 'whisper',
-          noSpeechMs: vc.whisperNoSpeechMs,
-          endMs: vc.whisperEndMs
-        }, vc.whisperTimeoutMs)
-          .then(() => console.log('[STT] whisper listening'))
-          .catch(e => { console.warn('[STT] whisper unavailable:', e); sttPending = false; googleListen(); });
-        return;
-      }
-      googleListen();
+    function wxIcon(code) {
+      const c = Number(code);
+      if (c === 0) return '☀️';
+      if (c === 1) return '🌤️';
+      if (c === 2) return '⛅';
+      if (c === 3) return '☁️';
+      if (c === 45 || c === 48) return '🌫️';
+      if (c === 51 || c === 53 || c === 55) return '🌦️';
+      if (c === 56 || c === 57 || c === 61 || c === 63 || c === 65 || c === 66 || c === 67) return '🌧️';
+      if (c === 71 || c === 73 || c === 75 || c === 77) return '❄️';
+      if (c === 80 || c === 81 || c === 82) return '🌦️';
+      if (c === 85 || c === 86) return '🌨️';
+      if (c >= 95) return '⛈️';
+      return '🌤️';
     }
-
-    function googleListen() {
-      if (!turnActive || appState === 'speaking') return;
-      // "conversation" keeps the recognizer re-arming, so a follow-up sentence
-      // or a "…when?" answer doesn't need a second wake word.
-      Bridge.call('listen', { mode: 'conversation' }, 10000)
-        .then(() => console.log('[STT] google listening'))
-        .catch(e => console.warn('[STT] listen failed:', e));
+    function el2(tag, cls, text) {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
     }
-
-    function endTurn() {
-      console.log('[Turn] end (active=' + turnActive + ', pending=' + !!pendingWhen + ', sttPending=' + sttPending + ')');
-      // The confirmation we just spoke pauses whatever it started playing
-      // (TTS asks for exclusive audio focus). Resume now that we are quiet.
-      if (resumeMediaAfterSpeech) {
-        resumeMediaAfterSpeech = false;
-        setTimeout(() => { Bridge.call('media', { op: 'play' }).catch(() => {}); }, 400);
+    function closeDisplay() {
+      // Closing the finished screen also silences the ring (idempotent).
+      if (showData && showData.kind === 'timerDone' && isNative()) {
+        Bridge.call('stopAlert', {}, 3000).catch(() => {});
       }
-      if (!turnActive && !pendingWhen) { startWakeLoop(); return; }
-      turnActive = false;
-      pendingWhen = null;
-      showTranscript('');
-      wakeFired = false;
-      wakeTurnConsumed = false;
-      startWakeLoop();
+      showData = null;
+      if (showPanelEl) showPanelEl.classList.remove('open');
+      showBoxEl.classList.remove('done');
+      clearInterval(showTickTimer); showTickTimer = null;
+      clearTimeout(showAutoTimer); showAutoTimer = null;
     }
-
-    function handleUtterance(text) {
-      text = String(text || '').trim();
-      if (!text) return;
-      showTranscript(text);
-      noteActivity();
-
-      // Completing a "…confirm?" exchange: "add a timer" → "yes".
-      // Without this the confirm card only responded to a tap, so a spoken
-      // yes fell through to Hermes and the timer never started.
-      if (pendingConfirm) {
-        const yn = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase().replace(/[.!;]/g, '').trim();
-        const yes = /^(yes|yeah|yep|yup|ok|okay|sure|affirmative|do it|go ahead|confirm)\b/.test(yn) ||
-                    /^(ναι|μαλιστα|ενταξει|οκ|σιγουρα|καντο|καν το|προχωρα)\b/.test(yn);
-        const no = /^(no|nope|cancel|stop|forget it|dont)\b/.test(yn) ||
-                   /^(οχι|ακυρο|ακυρωσε|ματα|αστο)\b/.test(yn);
-        if (yes) {
-          const run = pendingConfirm;
-          pendingConfirm = null;
-          run();
-          return;
-        }
-        if (no) {
-          pendingConfirm = null;
-          speakLine(tr('Εντάξει, το ακύρωσα.', 'Okay, cancelled.'));
-          return;
-        }
-        pendingConfirm = null;          // not a yes/no — treat as a fresh command
-      }
-
-      // Completing a "…when?" exchange
-      if (pendingWhen) {
-        const at = PALBrain.parseWhen(text, Date.now()) ||
-                   PALBrain.parseWhenGr(text, Date.now());
-        if (at) {
-          const action = Object.assign({}, pendingWhen.partial,
-            { type: pendingWhen.kind, atMs: at });
-          pendingWhen = null;
-          executeLocal(action);
-          return;
-        }
-        pendingWhen = null;              // not a time — treat as a fresh utterance
-      }
-
-      let action = null;
-      try { action = PALBrain.parseIntent(text, Date.now()); }
-      catch (e) { console.error('[Brain] parse error', e); }
-
-      if (action) { executeLocal(action, text); return; }
-      askHermes(text);
+    function fmtCountdown(ms) {
+      const s = Math.max(0, Math.ceil(ms / 1000));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      const p2 = (n) => String(n).padStart(2, '0');
+      return h > 0 ? h + ':' + p2(m) + ':' + p2(sec) : p2(m) + ':' + p2(sec);
     }
-
-    function executeLocal(action, text, opts) {
-      const silent = !!(opts && opts.silent);
-      const confirmed = !!(opts && opts.confirmed);
-      const saidText = String(text || '');
-      if (action.needWhen) {
-        pendingWhen = { kind: action.type, partial: action.partial || {} };
-        speakLine(PALBrain.askWhenText(action.type, voiceLang()));
-        return;
-      }
-
-      // Risk-based confirmation: destructive actions need a yes/no tap unless
-      // confirmLevel is 'none' (or already confirmed).
-      const DESTRUCTIVE = new Set(['reminder', 'alarm', 'timer', 'cancel']);
-      const level = uiCfg().confirmLevel;
-      const needsConfirm = DESTRUCTIVE.has(action.type) && level !== 'none' && !confirmed;
-      if (needsConfirm) {
-        const trEl = PALBrain.confirmText(action, Date.now(), voiceLang());
-        const run = () => executeLocal(action, saidText, { silent, confirmed: true });
-        pendingConfirm = run;
-        showCard(action.type, trEl.replace(/\.$/, '') + '?', 'warn', () => {
-          pendingConfirm = null;
-          run();
-        });
-        return;
-      }
-
-      let call = null;
-      switch (action.type) {
-        case 'reminder':   call = Bridge.call('reminder', { title: action.title, message: action.message, atMs: action.atMs }, 15000); break;
-        case 'alarm':      call = Bridge.call('alarm', { title: action.label, message: action.label, atMs: action.atMs }, 15000); break;
-        case 'timer':      call = Bridge.call('timer', { title: action.label, message: action.label, ms: action.ms }, 15000); break;
-        case 'cancel':     call = Bridge.call('cancel', { kind: action.all ? 'all' : action.kind }, 10000); break;
-        case 'torch':      call = Bridge.call('torch', { on: action.on }); break;
-        case 'ha': {
-          // Home Assistant: resolve config native-side, run the service call.
-          call = Bridge.call('ha', {
-            action: 'call',
-            domain: action.domain || 'light',
-            service: action.service || 'turn_on',
-            target: action.target || '',
-            value: action.value
-          }, 15000);
-          break;
-        }
-        case 'brightness': call = Bridge.call('brightness', { value: action.value, op: action.op }); break;
-        case 'volume':     call = Bridge.call('volume', { value: action.value, op: action.op, stream: action.stream }); break;
-        case 'openApp': {
-          call = Bridge.call('openApp', { query: action.query });
-          // "open Spotify and play" → after opening the app, start media playback.
-          if (saidText && /\bplay\b|πα[ίι]ξε|β[άα]λε/.test(saidText)) {
-            resumeMediaAfterSpeech = true;
-            call = call.then(() => new Promise(r => setTimeout(r, 2500)))
-              .then(() => Bridge.call('media', { op: 'play' }));
+    function showDisplay(data) {
+      if (!data || !data.kind || !showPanelEl) return;
+      showData = data;
+      clearInterval(showTickTimer); showTickTimer = null;
+      clearTimeout(showAutoTimer); showAutoTimer = null;
+      showBoxEl.classList.toggle('done', data.kind === 'timerDone');
+      showBodyEl.innerHTML = '';
+      let icon = '•', title = '';
+      const rows = (items, emptyText) => {
+        if (!items || !items.length) { showBodyEl.appendChild(el2('div', 'show-row', emptyText || '')); return; }
+        items.forEach(t => showBodyEl.appendChild(el2('div', 'show-row', String(t))));
+      };
+      switch (data.kind) {
+        case 'weather': {
+          icon = wxIcon(data.code); title = data.city || tr('Καιρός', 'Weather');
+          const big = el2('div', 'show-bigtemp', (data.temp != null ? data.temp : '') + '° ' + wxIcon(data.code));
+          showBodyEl.appendChild(big);
+          showBodyEl.appendChild(el2('div', 'show-sub', [data.cond, data.city].filter(Boolean).join(' · ')));
+          if (data.daily && data.daily.length > 1) {
+            const grid = el2('div', 'show-daily');
+            data.daily.forEach((d, i) => {
+              const cell = el2('div', 'show-day');
+              const dayName = i === 0 ? tr('Σήμερα', 'Today')
+                : new Date(Date.now() + i * 86400000).toLocaleDateString(isGreek() ? 'el-GR' : 'en-US', { weekday: 'short' });
+              cell.appendChild(el2('div', null, dayName));
+              cell.appendChild(el2('div', 'dic', wxIcon(d.code)));
+              cell.appendChild(el2('div', null,
+                (d.hi != null ? Math.round(d.hi) : '–') + '° / ' + (d.lo != null ? Math.round(d.lo) : '–') + '°'));
+              if (d.rain != null && d.rain > 10) cell.appendChild(el2('div', 'show-rsub', '💧 ' + Math.round(d.rain) + '%'));
+              grid.appendChild(cell);
+            });
+            showBodyEl.appendChild(grid);
           }
           break;
         }
-        case 'settings':   call = Bridge.call('settings', { panel: action.panel }); break;
-        case 'battery':    call = Bridge.call('battery', {}); break;
-        case 'dial':       call = Bridge.call('dial', { number: action.number, contact: action.contact }); break;
         case 'search': {
-          if (action.query && action.query.trim()) {
-            call = Bridge.call('search', { query: action.query });
-          } else {
-            // "use google" / "open google" with no query → open Google homepage.
-            call = Bridge.call('url', { url: 'https://google.com' });
-          }
+          icon = '🔎'; title = data.query || tr('Αναζήτηση', 'Search');
+          (data.results || []).forEach(r => {
+            const b = el2('button', 'show-rowbtn');
+            b.type = 'button';
+            b.dataset.url = r.url || '';
+            b.appendChild(el2('div', 'show-rtitle', r.title || r.url || ''));
+            b.appendChild(el2('div', 'show-rsub', [r.domain, r.snippet].filter(Boolean).join(' — ')));
+            showBodyEl.appendChild(b);
+          });
           break;
         }
-        case 'youtube':
-          if (action.play !== false) resumeMediaAfterSpeech = true;
-          call = Bridge.call('youtube', { query: action.query, play: action.play !== false });
+        case 'list': {
+          icon = data.icon || '🛒'; title = data.title || tr('Λίστα', 'List');
+          rows(data.items, tr('Άδεια', 'Empty'));
           break;
-        case 'navigate':   call = Bridge.call('navigate', { query: action.query }); break;
-        case 'url':        call = Bridge.call('url', { url: action.url }); break;
-        case 'media':      call = Bridge.call('media', { op: action.op }); break;
-        // Music: honour the app the user named. Generic "play music" opens a
-        // music app and resumes; an explicit "on YouTube" searches and plays a
-        // result instead of parking on the home screen.
+        }
+        case 'calendar': {
+          icon = '📅'; title = data.title || tr('Ημερολόγιο', 'Calendar');
+          const evs = data.events || [];
+          if (!evs.length) showBodyEl.appendChild(el2('div', 'show-row', tr('Τίποτα σήμερα', 'Nothing today')));
+          evs.forEach(e => {
+            let when = tr('Όλη μέρα', 'All day');
+            if (!e.allDay && e.start) {
+              const d = new Date(e.start);
+              if (!isNaN(d.getTime())) {
+                when = d.toLocaleTimeString(isGreek() ? 'el-GR' : 'en-US',
+                  { hour: '2-digit', minute: '2-digit', hour12: false });
+              }
+            }
+            showBodyEl.appendChild(el2('div', 'show-row', when + '  ' + (e.summary || tr('Εκδήλωση', 'Event'))));
+          });
+          break;
+        }
         case 'music': {
-          // "play despacito" / "play despacito on spotify" names a song: search
-          // inside the named app and tap the result, don't switch apps.
-          if (action.query) {
-            resumeMediaAfterSpeech = true;
-            call = action.app === 'youtube'
-              ? Bridge.call('youtube', { query: action.query, play: true })
-              : Bridge.call('spotify', { query: action.query }, 20000);
-            break;
-          }
-          if (action.app === 'youtube') {
-            call = Bridge.call('youtube', { query: 'music', play: true });
-            break;
-          }
-          const primary = action.app === 'spotify' ? 'Spotify' : 'YT Music';
-          let openCall = Bridge.call('openApp', { query: primary });
-          if (action.app === 'spotify') {
-            openCall = openCall.catch(() => Bridge.call('openApp', { query: 'YT Music' }));
-          }
-          // Nothing installed / nothing to resume → fall back to a YouTube
-          // search that actually starts playing.
-          resumeMediaAfterSpeech = true;
-          call = openCall
-            .then(() => new Promise(r => setTimeout(r, 2600)))
-            .then(() => Bridge.call('media', { op: 'play' }))
-            .then(() => new Promise(r => setTimeout(r, 1200)))
-            .then(() => Bridge.call('media', { op: 'play' }))
-            .catch(() => Bridge.call('youtube', { query: 'music', play: true }));
+          icon = '🎵'; title = data.title || tr('Παίζει τώρα', 'Now playing');
+          showBodyEl.appendChild(el2('div', 'show-rtitle', data.title || ''));
+          showBodyEl.appendChild(el2('div', 'show-sub',
+            [data.artist, data.album].filter(Boolean).join(' — ') || (data.state || '')));
+          const btns = el2('div', 'show-btns');
+          [['⏮', 'media:prev'], [data.state === 'playing' ? '⏸' : '▶', data.state === 'playing' ? 'media:pause' : 'media:play'],
+           ['⏭', 'media:next'], ['⏹', 'media:stop']].forEach(([label, act]) => {
+            const b = el2('button', 'show-btn', label);
+            b.type = 'button'; b.dataset.act = act;
+            btns.appendChild(b);
+          });
+          showBodyEl.appendChild(btns);
           break;
         }
-        case 'notify':     call = Bridge.call('notify', { title: action.title, message: action.title }); break;
-        default: break;
+        case 'timer': {
+          icon = '⏲'; title = data.label || tr('Χρονόμετρο', 'Timer');
+          const count = el2('div', 'show-count', fmtCountdown((data.atMs || 0) - Date.now()));
+          count.id = 'show-count-live';
+          showBodyEl.appendChild(count);
+          const bar = el2('div', 'show-bar');
+          const fill = el2('div');
+          bar.appendChild(fill);
+          showBodyEl.appendChild(bar);
+          const tick = () => {
+            if (!showData || showData.kind !== 'timer') return;
+            const remain = (showData.atMs || 0) - Date.now();
+            const c = document.getElementById('show-count-live');
+            if (c) c.textContent = fmtCountdown(remain);
+            const total = Math.max(1, (showData.atMs || 0) - (showData.startMs || showData.atMs || 0));
+            fill.style.width = Math.max(0, Math.min(100, remain / total * 100)) + '%';
+            noteActivity();
+          };
+          tick();
+          showTickTimer = setInterval(tick, 250);
+          break;
+        }
+        case 'timerDone': {
+          icon = data.alertKind === 'timer' ? '⏱' : '🔔';
+          title = data.label || '';
+          showBodyEl.appendChild(el2('div', 'show-count', tr('Τελείωσε!', 'Finished!')));
+          const btns = el2('div', 'show-btns');
+          const snoozeB = el2('button', 'show-btn', '💤 ' + tr('Αναβολή 9′', 'Snooze 9m'));
+          snoozeB.type = 'button'; snoozeB.dataset.act = 'snooze';
+          const stopB = el2('button', 'show-btn', '⏹ ' + tr('Σταμάτα', 'Stop'));
+          stopB.type = 'button'; stopB.dataset.act = 'stop';
+          btns.appendChild(snoozeB); btns.appendChild(stopB);
+          showBodyEl.appendChild(btns);
+          break;
+        }
+        default: {
+          icon = data.icon || '•'; title = data.title || '';
+          if (data.body) showBodyEl.appendChild(el2('div', 'show-row', String(data.body)));
+          break;
+        }
       }
-
-      // Preview exactly what was understood, before anything is executed.
-      showCard(action.type, PALBrain.confirmText(action, Date.now(), voiceLang()));
-
-      if (!call) {
-        if (!silent) speakLine(PALBrain.confirmText(action, Date.now(), voiceLang()));
-        else endTurn();
+      showIconEl.textContent = icon;
+      showTitleEl.textContent = title;
+      showPanelEl.classList.add('open');
+      // Live timers stay until done/dismissed; everything else auto-closes.
+      if (data.kind !== 'timer' && data.kind !== 'timerDone') {
+        showAutoTimer = setTimeout(closeDisplay, 45000);
+      }
+    }
+    if (showBodyEl) showBodyEl.addEventListener('click', (ev) => {
+      const rowBtn = ev.target.closest ? ev.target.closest('.show-rowbtn') : null;
+      if (rowBtn && rowBtn.dataset.url) {
+        if (isNative()) Bridge.call('url', { url: rowBtn.dataset.url }, 8000).catch(() => {});
+        closeDisplay();
         return;
       }
-      call.then(res => {
-        let line;
-        if (action.type === 'battery') {
-          line = res.percent >= 0
-            ? tr(`Η μπαταρία είναι ${res.percent} τοις εκατό${res.charging ? ', φορτίζει' : ''}.`,
-                 `Battery is ${res.percent} percent${res.charging ? ', charging' : ''}.`)
-            : PALBrain.confirmText(action, Date.now(), voiceLang());
-        } else if (action.type === 'youtube' && action.play !== false && action.query && res && res.playing === false) {
-          line = tr('Άνοιξα το YouTube αλλά δεν βρήκα «' + action.query + '» να το παίξω.',
-                    "I opened YouTube but couldn't get \"" + action.query + '\" to play.');
-        } else if (action.type === 'music' && action.query && res && res.playing === false) {
-          // Don't claim it is playing when the result row never got tapped.
-          line = tr('Άνοιξα το Spotify αλλά δεν βρήκα «' + action.query + '».',
-                    "I opened Spotify but couldn't start \"" + action.query + '\".');
-        } else if (action.type === 'cancel') {
-          line = res.cancelled
-            ? PALBrain.confirmText(action, Date.now(), voiceLang())
-            : tr('Δεν υπήρχε κάτι να ακυρώσω.', 'There was nothing to cancel.');
-        } else {
-          line = PALBrain.confirmText(action, Date.now(), voiceLang());
-        }
-        if (action.type === 'reminder' || action.type === 'alarm' || action.type === 'timer') {
-          if (res && res.notificationsEnabled === false) {
-            line += tr(' Οι ειδοποιήσεις είναι κλειστές — άνοιξέ τες για να το δεις.',
-                       ' Notifications are off, so turn them on for this app.');
-          }
-        }
-        showCard(action.type, line, 'ok');
-        if (silent) { console.log('[Action] ' + action.type + ' → ' + line); endTurn(); }
-        else speakLine(line);
-      }).catch(err => {
-        console.warn('[Action] failed:', action.type, err);
-        const msg = tr('Δεν τα κατάφερα', "I couldn't do that") +
-          (err && err.error ? ' — ' + err.error : '.');
-        showCard(action.type, msg, 'err');
-        speakLine(msg);
-      });
-    }
-
-    // Streaming sink: PalBridge pushes each token as a `hermes` event.
-    let streamSink = null;
-    Bridge.on('hermes', (ev) => {
-      if (!streamSink || !ev) return;
-      try { streamSink(ev); } catch (e) { /* ignore */ }
+      const btn = ev.target.closest ? ev.target.closest('[data-act]') : null;
+      if (!btn || !isNative()) return;
+      const act = btn.dataset.act;
+      if (act === 'snooze') {
+        Bridge.call('snooze', { minutes: 9 }, 8000).catch(() => {});
+        closeDisplay();
+      } else if (act === 'stop') {
+        Bridge.call('stopAlert', {}, 3000).catch(() => {});
+        closeDisplay();
+      } else if (act && act.indexOf('media:') === 0) {
+        Bridge.call('media', { op: act.slice(6) }, 8000).catch(() => {});
+        closeDisplay();
+      }
+    });
+    document.getElementById('show-close').addEventListener('click', closeDisplay);
+    if (showPanelEl) showPanelEl.addEventListener('click', (ev) => {
+      if (ev.target === showPanelEl) closeDisplay();
     });
 
-    async function askHermes(text) {
-      setState('thinking');
-      const turnStartAt = performance.now();
-      if (wakeFiredAt) {
-        console.log('[Lat] wake→transcript ' + Math.round(turnStartAt - wakeFiredAt) + 'ms');
-        wakeFiredAt = 0;
-      }
-      hermesHistory.push({ role: 'user', text: text });
-      if (hermesHistory.length > 24) hermesHistory = hermesHistory.slice(-24);
+    // ── turn controller ──
 
-      const cfg = hermesCfg();
-      const req = PALBrain.buildRequest(cfg, hermesHistory, { stream: true });
-      console.log('[Hermes] → ' + req.url + (req.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
+    // The user finished speaking: run the command collected so far.
 
-      const t0 = performance.now();
-      let firstTokenAt = 0, firstSpeechAt = 0;
-      let think = '', answer = '', spokeLen = 0, spokeAny = false;
 
-      // Speak complete sentences as they arrive. The first one starts talking
-      // in about a second instead of waiting for the whole answer.
-      const say = (final) => {
-        const safe = answer.split('@@ACTION')[0];
-        const cut = final ? safe.length : sentenceCut(safe);
-        if (cut <= spokeLen) return;
-        const chunk = safe.slice(spokeLen, cut).trim();
-        if (!chunk) { spokeLen = cut; return; }
-        if (!final && chunk.length < 12) return;      // too short to be a sentence
-        spokeLen = cut;
-        if (!spokeAny) {
-          showReply(safe);
-          setState('speaking');
-          setMood(moodFromText(chunk));
-          stopWakeLoop();
-          wakeLoopOn = false;
-          ttsPending = 0;
-          firstSpeechAt = performance.now();
-          console.log('[Lat] speech started ' + Math.round(firstSpeechAt - t0) + 'ms after request');
-        }
-        speakChunk(chunk, !spokeAny);
-        spokeAny = true;
-        showReply(safe);
-      };
 
-      streamSink = (ev) => {
-        if (ev.kind === 'reasoning') {
-          think += ev.delta || '';
-          showThinking(think);
-        } else if (ev.kind === 'content') {
-          answer += ev.delta || '';
-          if (!firstTokenAt && answer.trim()) {
-            firstTokenAt = performance.now();
-            console.log('[Lat] first token ' + Math.round(firstTokenAt - t0) + 'ms');
-          }
-          if (answer.trim()) { showThinking(''); showReply(answer); }
-          say(false);
-        }
-      };
 
-      // Try fast profile first, root as fallback. Max two attempts total.
-      // Never logs or surfaces API keys.
-      let res = null;
-      activeHermesProfile = 'root';
 
-      // If Hermes is not configured, tell the user instead of failing silently.
-      if (!cfg.url) {
-        streamSink = null; showThinking('');
-        speakLine(tr('Λίπαμε τη ρύθμιση του Ηρμη. Άνοιξε τις ρυθμίσεις και πρόσθεσε το URL και το κλειδί.',
-                     "Hermes isn't configured yet. Open settings and add the server URL and API key."));
-        return;
-      }
 
-      for (let attempt = 0; attempt < 2 && !res; attempt++) {
-        const useFast = attempt === 0 && cfg.pathPrefix;
-        const attemptCfg = useFast ? cfg : Object.assign({}, cfg, { pathPrefix: '', keyFast: undefined });
-        activeHermesProfile = useFast ? 'fast' : 'root';
-        const r = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: true });
-        console.log('[Hermes] → ' + r.url + (r.headers.Authorization.length > 14 ? ' (with key)' : ' (NO KEY)'));
 
-        // 1. Try streaming.
-        let s = null;
-        try {
-          // Streaming shows live tokens, so a generous cap is fine (the page
-          // stays responsive); the silent non-stream fallback below is the
-          // one that must not hang for minutes.
-          s = await Bridge.call('stream', { url: r.url, headers: r.headers, body: r.body }, 125000);
-        } catch (e) {
-          /* stream threw — try http below */
-        }
-        // Stream may resolve with status 0 on connection error → try http.
-        if (!s || s.status === 0) {
-          try {
-            const plain = PALBrain.buildRequest(attemptCfg, hermesHistory, { stream: false });
-            const raw = await Bridge.call('http', { url: plain.url, method: 'POST', headers: plain.headers, body: plain.body }, 45000);
-            s = { status: raw.status, text: '', body: raw.body, reasoning: '' };
-          } catch (e2) {
-            if (useFast) continue;            // try root on next iteration
-            streamSink = null; showThinking('');
-            speakLine("I can't reach my brain right now — is Hermes running on the NUC?");
-            return;
-          }
-        }
 
-        // Auth errors: fall back to root if we're on fast; otherwise surface.
-        if (s.status === 401 || s.status === 403) {
-          if (useFast) { console.warn('[Hermes] fast failed → root fallback'); continue; }
-          showThinking('');
-          const r2 = PALBrain.parseReply(s.status, s.body || '');
-          speakLine(r2.text);
-          return;
-        }
 
-        res = s;
-        lastHermesLatency = Math.round(performance.now() - t0);
-        console.log('[Lat] turn total ' + lastHermesLatency + 'ms (profile=' + activeHermesProfile + ')');
-      }
+    // ── Shopping list (Home Assistant todo) ────────────────────────
+    // "send" reads the items first so the notification carries the real list.
 
-      if (!res) {
-        streamSink = null; showThinking('');
-        speakLine("I can't reach my brain right now — is Hermes running on the NUC?");
-        return;
-      }
-      streamSink = null;
 
-      const status = res && res.status ? res.status : 0;
-      const full = ((res && res.text) || answer || '').trim();
-      const reasoning = ((res && res.reasoning) || think || '').trim();
 
-      if (status && (status < 200 || status > 299)) {
-        showThinking('');
-        const r = PALBrain.parseReply(status, (res && res.body) || '');
-        speakLine(r.text);
-        return;
-      }
-      if (!full) {
-        showThinking('');
-        speakLine(reasoning ? "I thought about it but didn't land on an answer."
-          : "I couldn't reach my brain right now — is Hermes running on the NUC?");
-        return;
-      }
 
-      // The model may end its reply with "@@ACTION {...}" to drive the phone.
-      const split = PALBrain.splitAction(full);
-      const spoken = split.text.trim();
-      if (spoken) hermesHistory.push({ role: 'assistant', text: spoken });
-
-      const action = split.action ? PALBrain.normalizeAction(split.action, Date.now()) : null;
-      showThinking('');
-
-      if (action) {
-        console.log('[Hermes] action ' + JSON.stringify(action));
-        // The action happens as soon as the sentence about it is out.
-        setTimeout(() => executeLocal(action, '', { silent: true }), spokeAny ? 120 : 0);
-        if (spokeAny) {
-          say(true);                     // flush whatever is left unsaid
-          if (!spoken) speakChunk(PALBrain.confirmText(action, Date.now(), voiceLang()), ttsPending === 0);
-        } else {
-          speakLine(spoken || PALBrain.confirmText(action, Date.now(), voiceLang()));
-        }
-        return;
-      }
-
-      if (spokeAny) { say(true); return; }
-      speakLine(spoken || 'Okay.');
-    }
-
-    // Caption + TTS + mood; the turn ends when TTS reports done.
-    function speakLine(text) {
-      showReply(text);
-      console.log('[Loona] ' + text);
-      if (!Bridge.has()) {
-        setState('speaking');
-        setMood(moodFromText(text));
-        const ms = Math.min(7000, 900 + text.length * 55);
-        setTimeout(() => { if (appState === 'speaking') setState('idle'); endTurn(); }, ms);
-        return;
-      }
-      setState('speaking');
-      setMood(moodFromText(text));
-      showThinking('');
-      // Close the mic before talking, or the robot transcribes itself.
-      // Clearing the flag matters: without it startWakeLoop() thinks the loop
-      // is still armed and the wake word never comes back a second time.
-      wakeLoopOn = false;
-      Bridge.call('stopListen', {}, 5000).catch(() => {});
-      ttsPending = 0;
-      speakChunk(text, true);
-      // Watchdog: if the engine never reports done (flushed, crashed, or a
-      // language with no voice), the turn must still end — otherwise appState
-      // sticks at 'speaking' and the wake loop never re-arms.
-      clearTimeout(speakWatchdog);
-      speakWatchdog = setTimeout(() => {
-        if (appState === 'speaking') {
-          console.warn('[TTS] watchdog — forcing idle after missing done event');
-          Bridge.call('stopSpeak', {}, 3000).catch(() => {});
-          setState('idle');
-          endTurn();
-        }
-      }, Math.min(60000, 3000 + text.length * 90));
-    }
-    let speakWatchdog = null;
-
-    /* Streaming speech: the answer is spoken sentence by sentence while the
-       rest of it is still arriving, instead of after the model finishes. */
-    let ttsPending = 0;
-
-    function speakChunk(text, first) {
-      const t = String(text || '').trim();
-      if (!t) return;
-      ttsPending++;
-      Bridge.call('speak', { text: t, queue: first ? 'flush' : 'add' }, 180000)
-        .catch(e => {
-          console.warn('[TTS] chunk failed:', e);
-          ttsPending = Math.max(0, ttsPending - 1);
-          if (ttsPending === 0 && appState === 'speaking') setState('idle');
-        });
-    }
-
-    function sentenceCut(s) {
-      let cut = 0;
-      const re = /[.!?…;·\n]/g;
-      let m;
-      while ((m = re.exec(s)) !== null) cut = m.index + 1;
-      return cut;
-    }
 
     // ── continuous wake loop (native speech path) ──
     let wakeLoopOn = false;
@@ -2512,11 +2596,10 @@
     const WAKE_LOOP_MAX_RETRIES = 5;
     // A whisper request is in flight: the answer arrives a beat after you stop
     // talking, so the turn must not be torn down in the meantime.
-    let sttPending = false;
     function startWakeLoop(retry = false) {
       if (!isNative() || WAKE_MODE === 'envelope') return;
-      if (wakeLoopOn || turnActive) return;
-      wakeFired = false;
+      if (wakeLoopOn || PALController.state.turnActive) return;
+      PALController.state.wakeFired = false;
       if (!wakeEnabled) return;
       if (appState !== 'idle' && appState !== 'sleeping') return;
       Bridge.call('listen', { mode: 'loop' }, 10000)
@@ -2537,6 +2620,34 @@
           }
         });
     }
+    /* ── wake-loop heartbeat ──
+     * Native and JS each decide when the loop should run, and they can drift:
+     * a turn is torn down, the recognizer wedges, and JS still believes the
+     * loop is armed — so the wake word works once and then nothing. Ask the
+     * native side what is actually true and re-arm when it is dead. Skipped
+     * while music is playing (the loop is parked for the hotword on purpose)
+     * and mid-turn. */
+    let micBusyNoticeShown = false;
+    setInterval(() => {
+      if (!isNative() || !wakeEnabled || PALController.state.turnActive) return;
+      if (appState !== 'idle' && appState !== 'sleeping') return;
+      Bridge.call('sttState', {}, 4000).then(s => {
+        if (!s) return;
+        if (s.micBusy && !micBusyNoticeShown) {
+          micBusyNoticeShown = true;
+          showBanner('Microphone is busy — close the other app recording it');
+        }
+        if (s.media || s.turn) { wakeLoopOn = true; return; }   // parked on purpose
+        const quietFor = Number(s.callbacksAgo) || 0;
+        if (s.mode !== 'loop' || quietFor > 150000) {
+          console.warn('[WakeLoop] native session dead (mode=' + s.mode + ', silent=' +
+            Math.round(quietFor / 1000) + 's) — re-arming');
+          wakeLoopOn = false;
+          startWakeLoop();
+        }
+      }).catch(() => {});
+    }, 20000);
+
     function stopWakeLoop() {
       // Always tell the native side, even if JS thinks the loop is already
       // off: a stale `wakeLoopOn=true` here plus a stopped native session is
@@ -2550,8 +2661,14 @@
       if (ev.type === 'final') console.log('[STT] heard: ' + ev.text);
       if (ev.type === 'partial') {
         console.log('[STT] partial: ' + (ev.text || ''));
-        if (turnActive) showTranscript(ev.text || '');
-        else if (wakeFired && appState === 'waking') {
+        if (PALController.state.turnActive) {
+          // The user is still speaking — refresh the command and keep waiting
+          // instead of answering in the middle of a sentence.
+          const t = (ev.text || '').trim();
+          if (PALController.state.pendingCommandText && t) { PALController.state.pendingCommandText = t; PALController.resetCommandQuiet(); }
+          showTranscript(ev.text || '');
+        }
+        else if (PALController.state.wakeFired && appState === 'waking') {
           // Same utterance as the wake word — keep the tail so the command
           // isn't lost when the turn starts. Google sometimes drops the wake
           // token from later partials ("πώς σε λένε"), so take the whole
@@ -2562,33 +2679,36 @@
           clearTimeout(wakeCollectTimer);
           // Finalize shortly after the words stop, but never later than 5 s
           // after the wake so a dead session can't stall the turn.
-          const cap = wakeFiredAt + 5000;
+          const cap = PALController.state.PALController.state.wakeFiredAt + 5000;
           wakeCollectTimer = setTimeout(finishWakeCollection,
             Math.max(0, Math.min(now() + 1200, cap) - now()));
         }
-        else if (!wakeFired) {
+        else if (!PALController.state.wakeFired) {
           // Fire on a partial that already contains the wake token — this is
           // much faster and more reliable than waiting for the recognizer's
           // final, which often never arrives for a short Greek word.
           const _sw = PALBrain.splitWake(ev.text || '');
-          if (_sw.wake) { wakeFired = true; onWakeWord('partial', _sw.rest); }
+          if (_sw.wake) { PALController.state.wakeFired = true; onWakeWord('partial', _sw.rest); }
         }
         return;
       }
       if (!ev.type) return;
       if (ev.type === 'final') {
-        sttPending = false;
+        PALController.state.sttPending = false;
         sttHardErrors = 0;
         envelopeFallback = false;                    // real words are back
         if (appState === 'speaking') return;          // our own voice, ignore
-        if (turnActive && (appState === 'listening' || appState === 'waking' || appState === 'thinking')) {
+        if (PALController.state.turnActive && (appState === 'listening' || appState === 'waking' || appState === 'thinking')) {
+          const t = PALController.state.pendingCommandText;
+          if (commandQuietTimer) { clearTimeout(commandQuietTimer); commandQuietTimer = null; }
+          PALController.state.pendingCommandText = null;
           // A turn driven by the collected tail already owns this utterance —
-          // its final must not fire the command a second time.
-          if (wakeTurnConsumed) { wakeTurnConsumed = false; return; }
+          // the user's final means they finished, so run the command now.
+          if (wakeTurnConsumed) { wakeTurnConsumed = false; if (t) handleUtterance(t); return; }
           handleUtterance(ev.text);
           return;
         }
-        if (appState === 'waking' && wakeFired && !turnActive) {
+        if (appState === 'waking' && PALController.state.wakeFired && !PALController.state.turnActive) {
           // Final of the utterance that carried the wake word: use it whole.
           const sw = PALBrain.splitWake(ev.text || '');
           const next = (sw.wake ? sw.rest : (ev.text || '')).trim();
@@ -2596,7 +2716,7 @@
           finishWakeCollection();
           return;
         }
-        if (!turnActive) {                       // wake loop running
+        if (!PALController.state.turnActive) {                       // wake loop running
           const sw = PALBrain.splitWake(ev.text || '');
           if (sw.wake) onWakeWord('speech', sw.rest);
         }
@@ -2604,26 +2724,26 @@
       }
       if (ev.type === 'empty') {
         // Whisper heard nothing — let the phone's own recognizer try once.
-        sttPending = false;
-        if (turnActive) googleListen();
+        PALController.state.sttPending = false;
+        if (PALController.state.turnActive) googleListen();
         return;
       }
       if (ev.type === 'error') {
         // 8 = whisper unreachable/failed → same fallback
         if (ev.code === 8) {
-          sttPending = false;
-          if (turnActive) googleListen();
+          PALController.state.sttPending = false;
+          if (PALController.state.turnActive) googleListen();
           return;
         }
         // 6 = "no speech", 7 = "no match"/busy — normal while waiting for a
         // wake word, but during a turn they still mean "we heard nothing".
         if (ev.code === 7 || ev.code === 6) {
-          if (turnActive) sttPending = false;
+          if (PALController.state.turnActive) PALController.state.sttPending = false;
           return;
         }
         // Every other error ends the pending transcription — leaving
-        // sttPending=true forever froze the turn (no endTurn, no wake loop).
-        sttPending = false;
+        // PALController.state.sttPending=true forever froze the turn (no endTurn, no wake loop).
+        PALController.state.sttPending = false;
         // Only genuine engine failures count — ERROR_CLIENT (5) is a restart
         // race, not a missing recognizer, and must not disable the wake word.
         if (ev.code === 1 || ev.code === 2 || ev.code === 3) sttHardErrors++;
@@ -2658,7 +2778,7 @@
         ttsPending = Math.max(0, ttsPending - 1);
         // More sentences are still queued or being spoken.
         if (ttsPending > 0) return;
-        if (sttPending) {
+        if (PALController.state.sttPending) {
           // Still transcribing what was said — don't close the turn on it.
           if (appState === 'speaking') setState('listening');
           return;
@@ -2670,9 +2790,15 @@
 
     Bridge.on('alert', (ev) => {
       if (ev && ev.title) {
-        showReply(ev.kind === 'timer' ? '⏱ ' + ev.title : '🔔 ' + ev.title);
-        playLocalAck();
         noteActivity();
+        flashTaby('alert', 6000);       // she reacts even from idle/sleeping
+        if (!tabyFaceOn()) setMood('excited');
+        // Speak the finish + full-screen done panel (was: silent caption text).
+        if (typeof PALController !== 'undefined' && PALController.onAlert) PALController.onAlert(ev);
+        else {
+          showReply(ev.kind === 'timer' ? '⏱ ' + ev.title : '🔔 ' + ev.title);
+          playLocalAck();
+        }
       }
     });
 
@@ -2689,6 +2815,12 @@
         else if (++tries > 50) { clearInterval(t); console.warn('[Boot] native flag never arrived'); }
       }, 100);
     }
+    // Declared before the onNativeReady() call below: that call runs its
+    // callback synchronously when the native flag is already injected, and
+    // startSetupCheck() touches setupTimer from there. A `let` further down
+    // put it in its temporal dead zone and the ReferenceError aborted the rest
+    // of the boot script — wake loop never armed, mic stayed in browser mode.
+    let setupTimer = null;
     onNativeReady(() => {
       applyVoiceConfig();          // language + on-device privacy for STT/TTS
       applyUi();                   // face zoom, clock, kiosk, dimming, wake on/off
@@ -2705,7 +2837,6 @@
      * Phone control (accessibility) and the bubble over other apps used to be
      * enabled from a computer with adb. This asks for them from the phone and
      * disappears once both are on. */
-    let setupTimer = null;
     function startSetupCheck() {
       if (!isNative()) return;
       const chip = document.getElementById('setup-chip');
@@ -2731,128 +2862,6 @@
       };
       tick();
       setupTimer = setInterval(tick, 4000);
-    }
-
-    /* ══════════════════════════════════════════════════════════════
-       7. SOCKET.IO (optional — the legacy port-5000 server. Down ⇒
-       Loona still works standalone through the native brain.)
-       ══════════════════════════════════════════════════════════════ */
-
-    const SERVER_URL = '';
-    let socket = null;
-
-    // socket.io is deferred now: it may arrive after this point, so retry on
-    // load instead of giving up with "library missing" forever.
-    function initSocket() {
-      if (socket) return;
-      if (typeof io === 'function') {
-        try {
-          socket = io(SERVER_URL, { transports: ['websocket', 'polling'], reconnection: false });
-          window.socket = socket;
-        } catch (e) {
-          console.warn('[Socket] init failed, standalone mode:', e);
-          socket = null;
-        }
-      } else {
-        console.warn('[Socket] library missing, standalone mode');
-      }
-    }
-    if (typeof io === 'function') initSocket();
-    else window.addEventListener('load', initSocket, { once: true });
-
-    if (socket) {
-    socket.on('connect', () => {
-      console.log('[Socket] Connected to', SERVER_URL);
-      if (appState === 'dead') { setState('idle'); setMood('neutral'); }
-      startMicStreamFromExisting();
-    });
-
-    socket.on('disconnect', () => {
-      console.log('[Socket] Disconnected — standalone mode');
-      stopMicStream();
-      // NOTE: no more setState('dead') — the native brain keeps Loona alive.
-    });
-
-    socket.on('play_ack', () => {
-      noteActivity();
-      setMood('excited');
-      setTimeout(() => {
-        if (appState === 'idle') setMood('neutral');
-        else if (appState === 'listening') setMood('attentive');
-      }, 1200);
-    });
-
-    socket.on('show_book', () => {
-      noteActivity();
-      if (appState === 'idle' || appState === 'listening') setState('thinking');
-    });
-
-    socket.on('play_audio', (data) => {
-      noteActivity();
-      if (data && data.url) playSound(SERVER_URL + data.url, data.text);
-    });
-
-    socket.on('wake_detected', () => onWakeWord('server'));
-    socket.on('start_listening', () => { noteActivity(); setState('listening'); });
-    socket.on('stop_listening', () => { if (appState === 'listening') setState('idle'); });
-    socket.on('thinking', () => setState('thinking'));
-    socket.on('speaking', () => setState('speaking'));
-    socket.on('done_speaking', () => { if (appState === 'speaking') setState('idle'); });
-
-    socket.on('request_capture', () => {
-      // Look into the camera for the photo, then smile about it
-      if (appState !== 'speaking') {
-        gazeTX = 0; gazeTY = 0;
-        setMood('attentive');
-      }
-      if (!video.videoWidth || !video.videoHeight) {
-        socket.emit('client_frame', { image: null });
-        return;
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-      socket.emit('client_frame', {
-        image: canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
-      });
-    });
-    } // end if (socket)
-
-    /* ══════════════════════════════════════════════════════════════
-       8. MICROPHONE STREAMING TO THE SERVER
-       ══════════════════════════════════════════════════════════════ */
-
-    let mediaRecorder = null;
-
-    function startMicStreamFromExisting() {
-      if (mediaRecorder || !micStream || !socket) return;
-      try {
-        mediaRecorder = new MediaRecorder(micStream, { mimeType: 'audio/webm;codecs=opus' });
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0 && socket && socket.connected) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              socket.emit('client_audio', { audio: String(reader.result).split(',')[1] });
-            };
-            reader.readAsDataURL(e.data);
-          }
-        };
-        mediaRecorder.onerror = (e) => console.error('[Mic] Recorder error:', e);
-        mediaRecorder.start(250);
-        console.log('[Mic] Streaming to server');
-      } catch (err) {
-        console.error('[Mic] Recorder start failed:', err);
-        mediaRecorder = null;
-      }
-    }
-
-    function stopMicStream() {
-      if (mediaRecorder) {
-        try { mediaRecorder.stop(); } catch (e) {}
-        mediaRecorder = null;
-      }
     }
 
     /* ══════════════════════════════════════════════════════════════
@@ -2932,7 +2941,7 @@
       silent.play().catch(() => {});
       // The "tap to listen" banner is real: if the wake loop died, a tap
       // while idle re-arms it instead of being swallowed by attemptUnlock.
-      if (isNative() && unlocked && !wakeLoopOn && !turnActive &&
+      if (isNative() && unlocked && !wakeLoopOn && !PALController.state.turnActive &&
           (appState === 'idle' || appState === 'sleeping')) {
         wakeLoopRetries = 0;
         sttHardErrors = 0;
@@ -2952,6 +2961,28 @@
       if (!unlocked && isNative()) attemptUnlock('app resume');
     });
 
+
+    // ── controller view interface (Task 8): what controller.js calls ──
+    const PALView = {
+      get appState() { return appState; },
+      get wakeTurnConsumed() { return wakeTurnConsumed; },
+      set wakeTurnConsumed(v) { wakeTurnConsumed = v; },
+      get wakeLoopOn() { return wakeLoopOn; },
+      set wakeLoopOn(v) { wakeLoopOn = v; },
+      showCard, showTranscript, showReply, setState, setMood, showThinking,
+      noteActivity, playListenTone, moodFromText, voiceLang, isNative, screenSnapshot,
+      hermesCfg, voiceCfg, uiCfg, startWakeLoop, stopWakeLoop,
+      setMusicFace,
+      showDisplay, closeDisplay,
+      tabyFace: (name) => flashTaby(name, 6000),
+      setUiPatch: (patch) => {
+        const u = uiCfg();
+        Object.assign(u, patch || {});
+        localStorage.setItem('pal.ui', JSON.stringify(u));
+        applyUi();
+      },
+    };
+    if (typeof PALController !== 'undefined') PALController.attach(PALView);
     requestAnimationFrame(faceFrame);
   </script>
 </body>
