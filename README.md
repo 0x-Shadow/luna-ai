@@ -12,7 +12,7 @@ PAL9000 is a desktop robot that sits on your desk, follows you with its eyes and
 
 - **Pi Pico W** — 2-DOF gimbal control (pan/tilt servos)
 - **Android phone** — the "brain" running Loona, an AI assistant with wake-word detection, local intent parsing, app control, media sessions, and background operation
-- **MacBook / laptop** — optional LLM server (Hermes / llama.cpp) for complex reasoning, Whisper STT, and calendar integration
+- **MacBook / laptop** — optional Hermes-compatible LLM server for complex reasoning, Whisper STT, and calendar integration
 - **ESP32** — optional motion controller for the base
 
 The system is designed around a **three-layer architecture** so simple commands never wait on slow AI reasoning:
@@ -54,7 +54,7 @@ Web control panel served by the phone at `http://<phone-ip>:8899/` — configure
 
 ## Hardware requirements
 
-- Android phone (Termux-compatible) running as the robot's face/brain
+- Android phone running as the robot's face/brain
 - Pi Pico W (Micropython) for gimbal servo control
 - 2 DOF gimbal with 2 servos (pan GP0, tilt GP1)
 - Webcam (for face tracking on the laptop)
@@ -66,16 +66,13 @@ Web control panel served by the phone at `http://<phone-ip>:8899/` — configure
 ## Software architecture
 
 ```
-laptop/llm-server/   — Flask + SocketIO server, Whisper STT, optional Hermes client
 laptop/robot-controller/ — optional desktop controller
 phone-app/           — Android app (Kotlin + WebView), Loona brain + UI
-phone/               — Termux server (legacy)
 pico/main.py         — Micropython gimbal control
 esp32/               — Optional motion controller firmware
 ```
 
 ### Communication
-- Phone ↔ Laptop: Socket.IO (port 5000) for legacy frame/audio streaming
 - Phone ↔ Hermes: Native HTTP (CORS-free) to `http://<nuc-ip>:8642/v1/chat/completions`
 - Phone ↔ Pico: Serial over USB (GP0/GP1 servos)
 
@@ -89,26 +86,11 @@ esp32/               — Optional motion controller firmware
 3. Wire servos: GP0 (pan), GP1 (tilt), with shared ground to your power source.
 4. On power cycle, the head centers to (0,0).
 
-### 2. Laptop LLM server (optional — for Hermes reasoning)
-1. Install Homebrew, then: `brew install llama-cpp ffmpeg portaudio python@3.13`
-2. Copy `laptop/llm-server` and `laptop/robot-controller` to your MacBook.
-3. In `llm-server`: `python3 -m venv venv && source venv/bin/activate && pip3 install -r requirements.txt`
-4. Build whisper.cpp (see [whisper-cpp quickstart](https://github.com/ggerganov/whisper.cpp)).
-5. Start llama.cpp server:
-   ```
-   llama-server \
-     -hf unsloth/gemma-4-12B-it-qat-GGUF:UD-Q4_K_XL \
-     --jinja --ngl 999 -c 16384 --fa on --host 127.0.0.1 --port 8080
-   ```
-6. Get your MacBook's local IP: `ipconfig getifaddr en0`
-7. Start the server: `cd llm-server && source venv/bin/activate && python3 app.py`
+### 2. Hermes server (optional — for Hermes reasoning)
+The Hermes-compatible server runs on your LAN machine — set its URL + key in the app settings or LAN panel.
 
 ### 3. Android phone (Loona brain)
-1. Install **Termux** (recommend F-Droid version).
-2. Copy `phone-app/` into Termux.
-3. `pkg install python3 && pip3 install flask`
-4. Ensure phone and MacBook are on the same Wi-Fi.
-5. Run: `python3 app.py <MacBook-IP>`
+Build `phone-app` (`$GRADLE :app:assembleDebug`) and install the APK on the phone.
 
 ### 4. Calibrate face tracking
 1. Print the AprilTag (tag36h11 #42).
@@ -143,15 +125,30 @@ Say "Loona" (or "Λούνα"), then your command:
 |----------|----------|
 | Media | "play spotify", "pause", "skip", "previous", "volume 50" |
 | Apps | "open spotify", "open youtube and play", "open google" |
-| Search | "search google for linux tutorials", "use google" |
+| Search | "search for linux tutorials" (web results on screen — tap one to open), "use google" |
 | Reminders | "remind me to water plants in 10 minutes" |
 | Alarms/timers | "set an alarm for 7 am", "start a timer for 5 minutes" |
 | Device | "flashlight on", "brightness up", "volume down", "what's my battery" |
 | Navigation | "navigate to the nearest cafe" |
 | Calls | "call mom" |
 | Info | "what time is it", "what's the date" |
+| Timers | "set a pasta timer for 5 minutes", "what timers are running", "how much time is left", "cancel the pasta timer" |
+| Weather | "what's the weather", "will it rain tomorrow", "how hot is it" |
+| News | "what's the news", "read the headlines", "flash briefing" |
+| Routines | "good morning", "good night", "I'm leaving" |
+| Announcements | "announce dinner is ready", "broadcast I'll be late" |
+| Stop | "stop" (barge-in: talk and it listens) |
+| Help | "help", "what can you do" |
+| Calculator | "what's 12 + 8", "πόσο κάνει 12 επί 3" |
+| Do not disturb | "do not disturb", "mute the microphone" (tap her face to talk again) |
+| Snooze | "snooze", "snooze for 10 minutes" |
+| Alarm list | "what alarms do I have", "cancel the dentist reminder" |
+| Light dim/colour | "dim the kitchen lights to 50%", "make the lights red" |
+| Now playing | "what's playing", "shuffle on", "repeat off" |
 
 Local commands execute instantly without touching Hermes. Anything else is routed to Hermes for reasoning.
+
+**On-screen displays (Echo Show style):** content worth seeing opens a full-screen panel instead of the small caption card — weather forecast (now + 5 days), web search results (tap to open), shopping list, calendar, news headlines, what's playing (with transport controls), a live timer countdown, and a finished-timer screen with Snooze/Stop. A finished timer also **rings until dismissed and speaks** ("Your Pasta timer is finished"). Dismiss any panel with ✕, by tapping outside it, or simply by talking. Shopping-list adds accept both word orders ("add milk to my list" / "add to my list milk") and split "milk, eggs and bread" into separate entries.
 
 ---
 
@@ -162,6 +159,9 @@ The phone serves a web panel at `http://<phone-ip>:8899/` (token-protected). Use
 - View device status (IP, battery, permissions, Hermes reachability)
 - Configure Hermes URL, API key, model, fast profile
 - Set voice language and whisper options
+- Set the weather city (Open-Meteo) and news feeds (RSS)
+- Set confirm level (never / destructive only / always) and face style (Loona/Taby) — also on the robot's own settings screen, with wake-word and chime toggles
+- Configure voice routines (morning / night / leaving) — edit steps: speak, weather, news, calendar, todos, scene, notify
 - Test Hermes connectivity
 - Dispatch microphone commands remotely
 

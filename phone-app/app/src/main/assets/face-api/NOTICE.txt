@@ -1,0 +1,6 @@
+face-api.js v0.22.2 (dist/face-api.min.js) + tinyFaceDetector weights.
+Source: https://cdn.jsdelivr.net/npm/face-api.js@0.22.2 and
+https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights
+Downloaded 2026-12-18 and bundled so face tracking works offline
+(previously loaded from CDN, weights from a mutable @master URL).
+License: MIT (see upstream repository).

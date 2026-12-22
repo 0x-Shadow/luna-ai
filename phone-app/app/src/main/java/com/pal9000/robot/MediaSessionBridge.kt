@@ -117,6 +117,75 @@ class MediaSessionBridge(private val ctx: Context) {
         return true
     }
 
+    /** Round 2: "what's playing" — title/artist/state + shuffle/repeat, via
+     *  the accessibility-reachable controller (status() with a null component
+     *  always threw SecurityException, so it never reported anything). */
+    fun nowPlaying(): Map<String, Any?> {
+        val c = activeController() ?: return mapOf<String, Any?>(
+            "state" to "unknown", "title" to "", "artist" to "", "album" to "", "app" to "",
+            "shuffle" to false, "repeat" to false)
+        val md = c.metadata
+        val ps = c.playbackState
+        val state = when (ps?.state) {
+            PlaybackState.STATE_PLAYING -> "playing"
+            PlaybackState.STATE_PAUSED -> "paused"
+            PlaybackState.STATE_STOPPED -> "stopped"
+            PlaybackState.STATE_BUFFERING -> "buffering"
+            else -> "unknown"
+        }
+        fun meta(key: String): String =
+            md?.getString(key)?.trim() ?: ""
+        val title = listOf(
+            android.media.MediaMetadata.METADATA_KEY_TITLE,
+            android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE).firstNotNullOfOrNull { meta(it).ifBlank { null } } ?: ""
+        val compat = compatOf(c)
+        return try {
+            mapOf<String, Any?>(
+                "state" to state,
+                "title" to title,
+                "artist" to meta(android.media.MediaMetadata.METADATA_KEY_ARTIST).ifBlank {
+                    meta(android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST) },
+                "album" to meta(android.media.MediaMetadata.METADATA_KEY_ALBUM),
+                "app" to c.packageName,
+                "shuffle" to (compat?.shuffleMode != android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_NONE),
+                "repeat" to (compat?.repeatMode != android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_NONE))
+        } catch (e: Exception) {
+            Log.w(TAG, "[MediaSession] nowPlaying failed: ${e.message}")
+            mapOf<String, Any?>("state" to state, "title" to title, "artist" to "",
+                "album" to "", "app" to c.packageName, "shuffle" to false, "repeat" to false)
+        }
+    }
+
+    private fun compatOf(c: android.media.session.MediaController):
+        android.support.v4.media.session.MediaControllerCompat? = try {
+        android.support.v4.media.session.MediaControllerCompat(ctx,
+            android.support.v4.media.session.MediaSessionCompat.Token.fromToken(c.sessionToken))
+    } catch (e: Exception) { null }
+
+    /** Shuffle on/off (null toggles). Returns the resulting mode, or null. */
+    fun setShuffle(on: Boolean?): Boolean? {
+        val compat = activeController()?.let { compatOf(it) } ?: return null
+        return try {
+            val target = on ?: (compat.shuffleMode == android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_NONE)
+            compat.transportControls?.setShuffleMode(
+                if (target) android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_ALL
+                else android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_NONE)
+            target
+        } catch (e: Exception) { Log.w(TAG, "[MediaSession] shuffle failed: ${e.message}"); null }
+    }
+
+    /** Repeat on/off (null toggles). Returns the resulting mode, or null. */
+    fun setRepeat(on: Boolean?): Boolean? {
+        val compat = activeController()?.let { compatOf(it) } ?: return null
+        return try {
+            val target = on ?: (compat.repeatMode == android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_NONE)
+            compat.transportControls?.setRepeatMode(
+                if (target) android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_ALL
+                else android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_NONE)
+            target
+        } catch (e: Exception) { Log.w(TAG, "[MediaSession] repeat failed: ${e.message}"); null }
+    }
+
     /** Hold real MediaSession handles so play/pause/etc. can address a named session safely. */
     fun openSession(tag: String, callback: android.media.session.MediaSession.Callback?) {
         try {

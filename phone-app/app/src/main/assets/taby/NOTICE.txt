@@ -1,0 +1,33 @@
+Taby face animations
+====================
+
+The GIF files in this directory are the character animations of Physical Taby,
+created by TRIIIS LABS:
+
+    https://github.com/TRIIIS-LABS/firmware-taby
+    assets/amoled-1.64/a/  and  assets/round-1.32/a/  (manifest-driven names)
+
+Copyright 2026 TRIIIS LABS and contributors. Used under the Taby Artwork Terms
+(section 2 of that repository's LICENSE):
+
+  - the artwork stays identified as Taby, with this attribution kept;
+  - Loona's modifications are the state mapping and the animation admin screen
+    (see TABY_FACES and openAnimAdmin in index.html) — the drawings themselves
+    are unmodified;
+  - Loona is an independent project: nothing here is an official or endorsed
+    Taby product;
+  - the artwork is provided AS IS, without warranties of any kind.
+
+Files are named after their Taby animation id, so the mapping back to the
+upstream pack stays traceable. index.json lists every animation that is
+bundled (the union of both packs, 84 clips). The filename hash used by the
+firmware is dropped on purpose; the id is the stable name.
+
+State mapping used when nothing is pinned in the admin screen:
+
+    idle / default        -> idle_01_loop.gif
+    waking                -> listening_in.gif
+    listening             -> listening_loop.gif
+    thinking              -> working_loop.gif
+    speaking              -> talking_default_loop.gif
+    sleeping / dead       -> relaxing_01_loop.gif

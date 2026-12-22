@@ -384,6 +384,14 @@
       <div class="divider"></div>
 
       <h2><svg><use href="#i-wave"/></svg>Φωνή</h2>
+      <div class="field">
+        <label for="wcity">Weather city (Open-Meteo)</label>
+        <input id="wcity" type="text" spellcheck="false" placeholder="Athens, GR">
+      </div>
+      <div class="field">
+        <label for="feeds">News feeds (comma-separated RSS, optional)</label>
+        <input id="feeds" type="text" spellcheck="false" placeholder="Google News RSS">
+      </div>
       <div class="cols">
         <div class="field">
           <label for="lang">Γλώσσα</label>
@@ -461,6 +469,26 @@
           <input type="range" id="dimMin" min="0" max="30" step="1" value="0">
         </div>
       </div>
+
+      <div class="divider"></div>
+
+      <div class="sliders">
+        <div class="slider">
+          <div class="head"><span>Confirm actions</span></div>
+          <select id="set-confirm">
+            <option value="none">Never</option>
+            <option value="destructive">Destructive only</option>
+            <option value="all">Always</option>
+          </select>
+        </div>
+        <div class="slider">
+          <div class="head"><span>Face style</span></div>
+          <select id="set-face">
+            <option value="taby">Taby (animations)</option>
+            <option value="loona">Loona (drawn)</option>
+          </select>
+        </div>
+      </div>
     </section>
 
     <!-- 4 · permissions + tools -->
@@ -533,6 +561,15 @@
         <button class="tool" data-call="status" data-payload='{}'><svg><use href="#i-activity"/></svg>Status</button>
       </div>
       <div class="out" id="tool-out">Pick a tool — the phone does it and the answer lands here.</div>
+    </section>
+
+    <!-- 4b · routines -->
+    <section class="card">
+      <h2><svg><use href="#i-bell-slash"/></svg>Ρουτίνες</h2>
+      <div id="routines-editor"></div>
+      <div class="row">
+        <button class="btn small primary" id="routines-save">Αποθήκευση ρουτινών</button>
+      </div>
     </section>
 
     <!-- 5 · device + manual -->
@@ -698,6 +735,9 @@
       $('hermes-path').value = s.hermes.pathPrefix || '';
       $('hermes-key-fast').value = s.hermes.keyFast || '';
       $('hermes-model-fast').value = s.hermes.modelFast || '';
+      // Keys are write-only now: state never carries them back.
+      $('hermes-key').placeholder = s.hermes.hasKey ? '•••••••• (saved — type to replace)' : 'Bearer key';
+      $('hermes-key-fast').placeholder = s.hermes.hasKeyFast ? '•••••••• (saved — type to replace)' : 'Bearer key';
     }
     var hp = $('hermes-pill');
     if (s.hermes.reachable) {
@@ -746,6 +786,8 @@
       setRange('face', u.face || 1, 2, 'x');
       setRange('timeout', u.timeout || 12, 0, 's');
       setRange('dimMin', u.dimMin || 0, 0, 'min');
+      $('set-confirm').value = u.confirmLevel || 'destructive';
+      $('set-face').value = u.faceStyle === 'loona' ? 'loona' : 'taby';
     }
 
     paintPerms(s.permissions);
@@ -965,6 +1007,109 @@
   ['lang', 'stt'].forEach(function (id) { $(id).addEventListener('change', pushVoice); });
   $('whisper').addEventListener('change', pushVoice);
 
+  /* ── routines editor (voice routines, T12) ────────────── */
+  var ROUTINE_NAMES = ['morning', 'night', 'leaving'];
+  var ROUTINE_STEP_TYPES = ['speak', 'weather', 'news', 'calendar', 'todos', 'ha_scene', 'notify'];
+  var ROUTINE_STEP_LABELS = { speak: 'Να πεις', weather: 'Καιρός', news: 'Νέα', calendar: 'Ημερολόγιο', todos: 'Λίστα', ha_scene: 'Σενάριο', notify: 'Ειδοποίηση' };
+  var routinesState = { routines: {} };
+
+  function escHtml(x) { return String(x || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+  function routineStepRowHTML(step) {
+    var editable = step.type === 'speak' || step.type === 'ha_scene' || step.type === 'notify';
+    var v = editable ? '<input class="rstep-value" type="text" spellcheck="false" value="' + escHtml(step.value || '') + '">' : '';
+    return '<div class="routine-step" data-rstep="' + step.type + '">' +
+      '<span class="rstep-label">' + step.type + (step.value ? ' — ' + escHtml(step.value) : '') + '</span>' +
+      v +
+      '<button class="btn tiny btn-up">↑</button>' +
+      '<button class="btn tiny btn-down">↓</button>' +
+      '<button class="btn tiny btn-del">✕</button></div>';
+  }
+
+  function routineAddControl(name) {
+    var opts = ROUTINE_STEP_TYPES.map(function (t) { return '<option value="' + t + '">' + ROUTINE_STEP_LABELS[t] + '</option>'; }).join('');
+    return '<div class="routine-add"><select id="rout-add-' + name + '" class="rstep-type">' +
+      '<option value="">' + ROUTINE_STEP_LABELS.speak + '</option>' +
+      ROUTINE_STEP_TYPES.filter(function (t) { return t !== 'speak'; })
+        .map(function (t) { return '<option value="' + t + '">' + ROUTINE_STEP_LABELS[t] + '</option>'; }).join('') +
+      '</select></div>';
+  }
+
+  function renderRoutines() {
+    $('routines-editor').innerHTML = '';
+    ROUTINE_NAMES.forEach(function (name) {
+      var block = document.createElement('div');
+      block.setAttribute('data-routname', name);
+      block.innerHTML = '<h3>' + name + '</h3><div class="routine-steps" id="rout-list-' + name + '"></div>' + routineAddControl(name);
+      var list = block.querySelector('#rout-list-' + name);
+      var steps = (routinesState.routines || {})[name] || [];
+      if (!steps.length) steps = [{ type: 'speak', value: '' }];
+      steps.forEach(function (st) { list.appendChild(routineStepRowHTML(st)); });
+      $('routines-editor').appendChild(block);
+    });
+  }
+
+  function routineCfgFromDom() {
+    var out = { routines: {} };
+    ROUTINE_NAMES.forEach(function (name) {
+      var list = $('rout-list-' + name);
+      if (!list) return;
+      var steps = [];
+      list.querySelectorAll('[data-rstep]').forEach(function (row) {
+        var type = row.getAttribute('data-rstep');
+        if (ROUTINE_STEP_TYPES.indexOf(type) < 0) return;
+        var v = row.querySelector('input.rstep-value');
+        steps.push({ type: type, value: v && v.value ? v.value.trim() : '' });
+      });
+      if (steps.length) out.routines[name] = steps;
+    });
+    return out;
+  }
+
+  function pushRoutines() {
+    var cfg = routineCfgFromDom();
+    routinesState = cfg;
+    api('/api/config', { routines: cfg.routines }).then(function () { toast('Routines saved', 'good'); })
+      .catch(function (e) { toast('Routines save failed: ' + e.message, 'bad'); });
+  }
+
+  $('routines-editor').addEventListener('click', function (e) {
+    var row = e.target.closest('[data-rstep]');
+    if (!row) return;
+    var list = row.closest('[data-routname]').querySelector('.routine-steps');
+    var rows = Array.from(list.querySelectorAll('[data-rstep]'));
+    var i = rows.indexOf(row);
+    var up = e.target.closest('.btn-up'), down = e.target.closest('.btn-down'), del = e.target.closest('.btn-del');
+    if (up && i > 0) { list.insertBefore(row, rows[i - 1]); pushRoutines(); }
+    else if (down && i < rows.length - 1) { list.insertBefore(rows[i + 1], row); pushRoutines(); }
+    else if (del) { row.remove(); pushRoutines(); }
+  });
+  $('routines-editor').addEventListener('click', function (e) {
+    var addBtn = e.target.closest('[data-routname] select.rstep-type');
+    if (!addBtn) return;
+    var name = addBtn.closest('[data-routname]').getAttribute('data-routname');
+    var type = addBtn.value;
+    if (ROUTINE_STEP_TYPES.indexOf(type) < 0) return;
+    var list = addBtn.closest('[data-routname]').querySelector('.routine-steps');
+    list.appendChild(routineStepRowHTML({ type: type, value: '' }));
+  });
+  $('routines-editor').addEventListener('change', function (e) {
+    if (e.target.classList.contains('rstep-value')) pushRoutines();
+  });
+  $('routines-save').addEventListener('click', pushRoutines);
+  api('/api/state').then(function (st) {
+    try { routinesState.routines = (st && st.routines && st.routines.routines) || {}; } catch (e) { /* leave empty */ }
+  }).catch(function () { /* leave empty */ }).then(function () { renderRoutines(); });
+
+  function pushWeather() {
+    api('/api/config', { weather: { city: $('wcity').value.trim() } }).catch(function (e) { toast('Weather update failed: ' + e.message, 'bad'); });
+  }
+  $('wcity').addEventListener('change', pushWeather);
+  function pushNews() {
+    api('/api/config', { news: { feeds: $('feeds').value.trim() } }).catch(function (e) { toast('News update failed: ' + e.message, 'bad'); });
+  }
+  $('feeds').addEventListener('change', pushNews);
+
   /* ── settings (auto-save, debounced) ──────────── */
 
   function uiFromDom() {
@@ -978,7 +1123,9 @@
       pitch: parseFloat($('pitch').value),
       face: parseFloat($('face').value),
       timeout: parseInt($('timeout').value, 10),
-      dimMin: parseInt($('dimMin').value, 10)
+      dimMin: parseInt($('dimMin').value, 10),
+      confirmLevel: $('set-confirm').value,
+      faceStyle: $('set-face').value
     };
   }
 
@@ -997,7 +1144,7 @@
     }, 320);
   }
 
-  ['set-wake', 'set-chime', 'set-clock', 'set-keep', 'set-kiosk'].forEach(function (id) {
+  ['set-wake', 'set-chime', 'set-clock', 'set-keep', 'set-kiosk', 'set-confirm', 'set-face'].forEach(function (id) {
     $(id).addEventListener('change', pushUi);
   });
 
